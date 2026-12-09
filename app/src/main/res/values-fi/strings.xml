@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ComicViewer</string>
+    <string name="app_name">PComics</string>
 
     <string name="appearance">Ulkoasu</string>
     <string name="appearance_system">Järjestelmän oletus</string>
@@ -167,6 +167,7 @@
     <string name="reader_page_fit_zoom_menu">Sovituksen ja zoomauksen valikko</string>
     <string name="reader_layout_single">Yksi sivu</string>
     <string name="reader_layout_spread">Kahden sivun aukeama</string>
+    <string name="reader_split_wide_pages">Jaa leveät sivut</string>
     <string name="reader_layout_continuous">Jatkuva vieritys</string>
     <string name="reader_choose_layout">Valitse lukutila</string>
     <string name="reader_fit_width">Sovita leveyteen</string>
@@ -180,6 +181,8 @@
     <string name="reader_zoom_locked_label">%1$s · 🔒</string>
     <string name="reader_zoom_locked_description">Sovituksen ja zoomauksen valikko. Zoomaus nipistämällä ja kaksoisnapauttamalla on lukittu.</string>
     <string name="reader_open_another">Lisää tai avaa sarjakuvia</string>
+    <string name="reader_page_jump_open">%1$s. Siirry sivulle</string>
+    <string name="reader_jump_enter_number">Kirjoita sivunumero</string>
     <string name="reader_jump_to_page">Siirry sivulle</string>
     <string name="reader_bookmarks">Kirjanmerkit</string>
     <string name="reader_canvas_color">Taustan väri</string>
@@ -197,7 +200,7 @@
     <string name="reader_remove_bookmark">Poista sivun kirjanmerkki</string>
     <string name="reader_bookmarked_page">Sivu %1$d lisättiin kirjanmerkkeihin</string>
     <string name="reader_removed_bookmark">Kirjanmerkki poistettiin</string>
-    <string name="reader_jump_message">Anna sivunumero väliltä 1–%1$d.</string>
+    <string name="reader_jump_message">Valitse sivu väliltä 1–%1$d.</string>
     <string name="reader_page_range_error">Käytä väliä 1–%1$d</string>
     <string name="reader_page_number_error">Anna sivunumero</string>
     <string name="reader_bookmark_page">Sivu %1$d</string>
@@ -206,7 +209,7 @@
     <string name="reader_opening_named">Avataan %1$s…</string>
     <string name="reader_preparing_archive">Valmistellaan arkistoa…</string>
     <string name="reader_preparing_pdf">Valmistellaan PDF-tiedostoa…</string>
-    <string name="reader_reading_page_information">Indeksoidaan sivua %1$d / %2$d…</string>
+    <string name="reader_reading_page_information">Tarkistetaan sivua %1$d / %2$d…</string>
     <string name="reader_ready">Valmis</string>
 
     <string name="option_tap_zones">Reunojen napautus vaihtaa sivua</string>
@@ -248,8 +251,8 @@
     <string name="error_file_unreadable">Tiedostoa ei voitu lukea.</string>
     <string name="error_archive_cache_create">Arkiston välimuistia ei voitu luoda.</string>
     <string name="error_document_unreadable">Valittua tiedostoa ei voitu lukea.</string>
-    <string name="error_document_too_large">Tiedosto ylittää ComicViewerin turvallisuusrajat.</string>
-    <string name="error_page_too_large">Sivu ylittää ComicViewerin turvallisuusrajat.</string>
+    <string name="error_document_too_large">Tiedosto ylittää PComicsin turvallisuusrajat.</string>
+    <string name="error_page_too_large">Sivu ylittää PComicsin turvallisuusrajat.</string>
     <string name="error_too_many_pages">Tiedostossa on liian monta sivua.</string>
     <string name="error_archive_cache_replace">Vanhentunutta arkistovälimuistia ei voitu korvata.</string>
     <string name="error_archive_cache_finish">Arkiston valmistelua ei voitu viimeistellä.</string>
@@ -322,8 +325,37 @@
     <string name="folder_type_library">Kirjastokansio</string>
     <string name="folder_type_image_comic">Kuvasarjakuva</string>
     <string name="image_comic_refreshed">Päivitetty · %1$d sivua</string>
-    <string name="image_comic_refresh_failed">Kuvasarjakuvan päivitys epäonnistui. Tallennetut sivut ja lukutila on säilytetty.</string>
+    <string name="image_comic_refresh_failed">Sarjakuvaa ei voitu päivittää. Tallennetut sivut ja lukukohta säilyivät.</string>
     <string name="image_comic_refresh_deferred">Päivitys odottaa lukemisen tai tuonnin päättymistä</string>
     <string name="library_folders_help">Kansiotyypit</string>
     <string name="library_folders_help_message">Lisää kansio\nEtsii sarjakuvatiedostoja kansiosta ja sen alikansioista. Uudelleenskannaus löytää uudet ja muuttuneet sarjakuvat.\n\nTuo kuvakansio\nLukee suoraan kansion sisällä olevat kuvat yhtenä sarjakuvana. Uudelleenskannaus päivittää sen sivut ja ComicInfo-metatiedot.</string>
+    <string name="reading_backup_title">Lukutietojen varmuuskopio</string>
+    <string name="reading_backup_export">Tallenna varmuuskopio</string>
+    <string name="reading_backup_restore">Palauta varmuuskopio</string>
+    <string name="reading_backup_add_comics">Lisää sarjakuvia avaamatta niitä</string>
+    <string name="reading_backup_preparing">Valmistellaan varmuuskopiota…</string>
+    <string name="reading_backup_writing">Tallennetaan varmuuskopiota…</string>
+    <string name="reading_backup_checking">Etsitään vastaavia sarjakuvia…</string>
+    <string name="reading_backup_restoring">Palautetaan lukutietoja…</string>
+    <string name="reading_backup_cancelling">Peruutetaan…</string>
+    <string name="reading_backup_export_failed">Varmuuskopiota ei voitu valmistella.</string>
+    <string name="reading_backup_write_failed">Varmuuskopion tallentaminen epäonnistui. Luo uusi paikallinen tiedosto.</string>
+    <string name="reading_backup_restore_failed">Tiedostoa ei voitu lukea. Valitse PComicsin varmuuskopio.</string>
+    <string name="reading_backup_apply_failed">Varmuuskopiota ei voitu palauttaa. Mitään ei muutettu.</string>
+    <string name="reading_backup_picker_unavailable">Tiedostonvalitsin ei ole käytettävissä.</string>
+    <string name="reading_backup_expired">Aloita tallennus tai palautus uudelleen.</string>
+    <string name="reading_backup_invalid_document">Tiedostoa ei voitu avata. Valitse toinen tiedosto.</string>
+    <string name="reading_backup_changed">Sarjakuvat muuttuivat. Tarkista vastaavuudet valitsemalla varmuuskopio uudelleen.</string>
+    <string name="reading_backup_reader_busy">Viimeistele tai peruuta varmuuskopiointi tai palautus ensin.</string>
+    <string name="reading_backup_choose_location">Valitse tallennuspaikka</string>
+    <string name="reading_backup_merge">Palauta</string>
+    <string name="reading_backup_export_summary">Mukana: %1$d sarjakuvaa\nOhitettu: %2$d muuta sarjakuvaa\nOhitettu: %3$d kuvakansiota\nOhitettu: %4$d sarjasuosikkia\n\nVarmuuskopio tallentaa lukukohdat, lukutilan, kirjanmerkit ja sarjakuvasuosikit. Sarjakuvatiedostoja ei tallenneta.</string>
+    <string name="reading_backup_export_complete">Varmuuskopio tallennettu. Mukana %1$d sarjakuvaa.</string>
+    <string name="reading_backup_restore_summary">Vastaavuus löytyi: %1$d\nEi varmaa vastaavuutta: %2$d\nUseita vastaavuuksia: %3$d\nOhitettavat sivuviitteet: %4$d\n\nNykyiset kirjanmerkit ja suosikit säilyvät, ja varmuuskopion merkinnät lisätään. Uudemmat lukutiedot säilyvät. Sarjakuvia ei lisätä.</string>
+    <string name="reading_backup_restore_complete">Vastaavuus löytyi: %1$d\nPäivitetyt sarjakuvat: %2$d\nPäivitetyt lukukohdat: %3$d</string>
+
+    <string name="support_development">Tue kehitystä</string>
+    <string name="support_development_message">%1$s on maksuton ja avoimen lähdekoodin sovellus. Voit tukea sovelluksen kehitystä Liberapayn kautta Suomen ulkopuolelta.</string>
+    <string name="support_open_liberapay">Avaa Liberapay</string>
+    <string name="support_browser_unavailable">Liberapay-linkkiä ei voitu avata selaimessa.</string>
 </resources>

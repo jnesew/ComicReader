@@ -46,7 +46,8 @@ version code for changed APK contents.
 Review at least:
 
 - `app/src/main/res/values/strings.xml` and `values-fi/strings.xml`: app name and
-  text, with equivalent updates for any other locales you add.
+  text, with equivalent updates for any other locales you add. Update or remove
+  the in-app funding link (`support_liberapay_url`) to match your own funding setup.
 - `artwork/` and Android launcher resources: your identity and icon.
 - README and `docs/INSTALLING.md`: repository links and the Obtainium badge payload
   (application ID, URL, author, and display name).

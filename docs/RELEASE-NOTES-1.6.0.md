@@ -1,6 +1,6 @@
 # ComicViewer 1.6.0
 
-Release candidate prepared 16 November 2026.
+Released 16 November 2026.
 
 This release adds series overviews, publication details, and support for comics stored
 as loose image folders.

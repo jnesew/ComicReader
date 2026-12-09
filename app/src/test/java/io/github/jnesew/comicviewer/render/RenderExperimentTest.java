@@ -7,6 +7,27 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class RenderExperimentTest {
     private static final long MIB = 1024L * 1024L;
 
+    @Test public void readinessRequiresCoverageFromANewerCompletedFrame() {
+        RenderMetrics metrics = new RenderMetrics();
+        metrics.start(1);
+        metrics.beginFrame(2);
+        metrics.area(100, false);
+        metrics.endFrame();
+        assertTrue(metrics.hasExactFrameAfter(0));
+        long previous = metrics.draws();
+
+        metrics.beginFrame(3);
+        metrics.area(100, true);
+        assertFalse(metrics.hasExactFrameAfter(previous));
+        metrics.endFrame();
+        assertFalse(metrics.hasExactFrameAfter(previous));
+
+        metrics.beginFrame(4);
+        metrics.area(100, false);
+        metrics.endFrame();
+        assertTrue(metrics.hasExactFrameAfter(previous));
+    }
+
     @Test public void fallbackCoverageSeparatesMissingDetailFromUncoveredPixels() {
         RenderMetrics metrics = new RenderMetrics(); metrics.start(1_000_000);
         metrics.beginFrame(1_000_000);

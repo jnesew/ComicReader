@@ -3,7 +3,9 @@ package io.github.jnesew.comicviewer.reader;
 import io.github.jnesew.comicviewer.document.ComicDocument;
 import io.github.jnesew.comicviewer.model.ReadingProgress;
 import java.lang.reflect.Proxy;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -42,6 +44,37 @@ public class ReaderOwnershipTest {
         assertFalse(pending.complete("one", first));
         assertTrue(pending.complete("two", unrelated));
         assertTrue(pending.complete("one", replacement));
+    }
+
+    @Test public void cancellationInterruptsWorkerAndRevokesPublication() throws Exception {
+        PendingRequests pending = new PendingRequests();
+        var first = pending.begin("active");
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch blocked = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        FutureTask<Void> worker = new FutureTask<>(() -> {
+            started.countDown();
+            try { blocked.await(); }
+            catch (InterruptedException expected) { interrupted.countDown(); }
+            return null;
+        });
+        first.attach(worker);
+        Thread thread = new Thread(worker);
+        thread.start();
+        try {
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            pending.cancelAll();
+            var retry = pending.begin("active");
+            assertTrue(interrupted.await(2, TimeUnit.SECONDS));
+            assertFalse(pending.runIfCurrent("active", first, () -> {
+                fail("A cancelled request published into the retry");
+                return true;
+            }));
+            assertTrue(pending.runIfCurrent("active", retry, () -> true));
+        } finally {
+            blocked.countDown();
+            thread.join(2000);
+        }
     }
 
     @Test public void sharedActiveAndBufferHolderClosesDocumentOnce() {

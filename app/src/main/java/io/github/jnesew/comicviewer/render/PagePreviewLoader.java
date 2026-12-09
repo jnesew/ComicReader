@@ -10,8 +10,13 @@ import io.github.jnesew.comicviewer.document.ComicDocument;
 import io.github.jnesew.comicviewer.util.InputLimits;
 import io.github.jnesew.comicviewer.util.PreviewSizing;
 
+import java.io.File;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.nio.channels.Channels;
+import java.nio.file.Files;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -27,6 +32,7 @@ public final class PagePreviewLoader implements AutoCloseable {
     }
 
     private final ComicDocument document;
+    private final File cacheDirectory;
     private final int maxWidth;
     private final int maxHeight;
     private final Callback callback;
@@ -40,8 +46,8 @@ public final class PagePreviewLoader implements AutoCloseable {
     private final Object requestLock = new Object();
 
     private boolean workerRunning;
-    private int pendingPage = -1;
-    private long pendingVersion;
+    private record Request(int page, long version, Callback callback) {}
+    private Request pending;
     private long requestVersion;
     private long cacheGeneration;
     private int activePage = -1;
@@ -49,6 +55,7 @@ public final class PagePreviewLoader implements AutoCloseable {
 
     public PagePreviewLoader(
             ComicDocument document,
+            File cacheDirectory,
             int maxWidth,
             int maxHeight,
             Callback callback) {
@@ -56,6 +63,7 @@ public final class PagePreviewLoader implements AutoCloseable {
             throw new IllegalArgumentException("Preview bounds must be positive.");
         }
         this.document = document;
+        this.cacheDirectory = cacheDirectory;
         this.maxWidth = maxWidth;
         this.maxHeight = maxHeight;
         this.callback = callback;
@@ -70,6 +78,11 @@ public final class PagePreviewLoader implements AutoCloseable {
     }
 
     public void request(int requestedPage) {
+        request(requestedPage, callback);
+    }
+
+    /** The optional caller uses the same bounded cache and latest-only worker. */
+    public void request(int requestedPage, Callback recipient) {
         int page = Math.max(0, Math.min(requestedPage, document.count() - 1));
         Bitmap cached;
         long version;
@@ -79,22 +92,21 @@ public final class PagePreviewLoader implements AutoCloseable {
             version = ++requestVersion;
             activePage = page;
             if (cached != null && !cached.isRecycled()) {
-                pendingPage = -1;
+                pending = null;
             } else {
-                pendingPage = page;
-                pendingVersion = version;
+                pending = new Request(page, version, recipient);
                 startWorkerLocked();
                 return;
             }
         }
-        postReady(page, cached, version);
+        postReady(new Request(page, version, recipient), cached);
     }
 
     public void cancel() {
         synchronized (requestLock) {
             requestVersion++;
             activePage = -1;
-            pendingPage = -1;
+            pending = null;
         }
     }
 
@@ -103,7 +115,7 @@ public final class PagePreviewLoader implements AutoCloseable {
             cacheGeneration++;
             requestVersion++;
             activePage = -1;
-            pendingPage = -1;
+            pending = null;
             cache.evictAll();
         }
     }
@@ -115,7 +127,7 @@ public final class PagePreviewLoader implements AutoCloseable {
             closed = true;
             requestVersion++;
             activePage = -1;
-            pendingPage = -1;
+            pending = null;
         }
         executor.shutdownNow();
         cache.evictAll();
@@ -133,20 +145,19 @@ public final class PagePreviewLoader implements AutoCloseable {
 
     private void drainRequests() {
         while (true) {
-            int page;
-            long version;
+            Request request;
             long generation;
             synchronized (requestLock) {
-                if (closed || pendingPage < 0) {
+                if (closed || pending == null) {
                     workerRunning = false;
                     return;
                 }
-                page = pendingPage;
-                version = pendingVersion;
+                request = pending;
                 generation = cacheGeneration;
-                pendingPage = -1;
+                pending = null;
             }
 
+            int page = request.page();
             Bitmap bitmap = cache.get(page);
             boolean available = bitmap != null && !bitmap.isRecycled();
             if (!available) {
@@ -164,8 +175,8 @@ public final class PagePreviewLoader implements AutoCloseable {
                     available = false;
                 }
             }
-            if (available) postReady(page, bitmap, version);
-            else postUnavailable(page, version);
+            if (available) postReady(request, bitmap);
+            else postUnavailable(request);
         }
     }
 
@@ -177,24 +188,43 @@ public final class PagePreviewLoader implements AutoCloseable {
             return document.renderPreview(page, maxWidth, maxHeight);
         }
 
+        // A provider URI is not an immutable source. Snapshot it once on disk so both
+        // decoder passes see the same bounded bytes without buffering a full page on heap.
+        File snapshot = File.createTempFile("page-preview-", ".partial", cacheDirectory);
+        boolean unlinked = false;
+        try (RandomAccessFile file = new RandomAccessFile(snapshot, "rw")) {
+            // Android retains the open descriptor, but no partial file survives process death.
+            Files.delete(snapshot.toPath());
+            unlinked = true;
+            try (InputStream source = document.openPage(page)) {
+                InputLimits.copy(source, Channels.newOutputStream(file.getChannel()),
+                        InputLimits.MAX_PAGE_BYTES, InputLimits.Reason.PAGE_BYTES);
+            }
+            file.seek(0);
+            return decodeSnapshot(file.getFD());
+        } finally {
+            if (!unlinked) Files.deleteIfExists(snapshot.toPath());
+        }
+    }
+
+    private Bitmap decodeSnapshot(FileDescriptor snapshot) throws IOException {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
-        try (InputStream stream = document.openPage(page)) {
-            BitmapFactory.decodeStream(stream, null, bounds);
-        }
+        // decodeFileDescriptor keeps the seekable descriptor positioned at the same offset.
+        BitmapFactory.decodeFileDescriptor(snapshot, null, bounds);
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             throw new IOException("Android could not inspect this preview image.");
         }
         InputLimits.validateImageDimensions(bounds.outWidth, bounds.outHeight);
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw new IOException("Preview request was cancelled.");
+        }
 
         BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inSampleSize = PreviewSizing.decodeSample(
-                bounds.outWidth, bounds.outHeight, maxWidth, maxHeight);
+        options.inSampleSize = InputLimits.boundedBitmapSample(bounds.outWidth, bounds.outHeight,
+                PreviewSizing.decodeSample(bounds.outWidth, bounds.outHeight, maxWidth, maxHeight));
         options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-        Bitmap decoded;
-        try (InputStream stream = document.openPage(page)) {
-            decoded = BitmapFactory.decodeStream(stream, null, options);
-        }
+        Bitmap decoded = BitmapFactory.decodeFileDescriptor(snapshot, null, options);
         if (decoded == null) throw new IOException("Android could not decode this preview image.");
 
         PreviewSizing.Size target = PreviewSizing.fitInside(
@@ -213,17 +243,19 @@ public final class PagePreviewLoader implements AutoCloseable {
         }
     }
 
-    private void postReady(int page, Bitmap bitmap, long version) {
+    private void postReady(Request request, Bitmap bitmap) {
         mainHandler.post(() -> {
-            if (isCurrent(page, version) && bitmap != null && !bitmap.isRecycled()) {
-                callback.onPreviewReady(page, bitmap);
+            if (isCurrent(request.page(), request.version()) && bitmap != null && !bitmap.isRecycled()) {
+                request.callback().onPreviewReady(request.page(), bitmap);
             }
         });
     }
 
-    private void postUnavailable(int page, long version) {
+    private void postUnavailable(Request request) {
         mainHandler.post(() -> {
-            if (isCurrent(page, version)) callback.onPreviewUnavailable(page);
+            if (isCurrent(request.page(), request.version())) {
+                request.callback().onPreviewUnavailable(request.page());
+            }
         });
     }
 

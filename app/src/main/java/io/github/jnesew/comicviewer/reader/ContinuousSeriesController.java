@@ -1,6 +1,7 @@
 package io.github.jnesew.comicviewer.reader;
 
 import android.net.Uri;
+import io.github.jnesew.comicviewer.data.LibraryDatabase;
 import android.widget.Toast;
 import io.github.jnesew.comicviewer.document.ImageFolderDocument;
 import io.github.jnesew.comicviewer.document.ComicDocument;
@@ -22,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.BooleanSupplier;
 import io.github.jnesew.comicviewer.R;
 
 /** Session-scoped series buffering and adjacent request ownership. */
@@ -72,7 +74,8 @@ final class ContinuousSeriesController {
         session.progress().readingMode = readingMode;
         session.progress().zoomMode = ComicCanvasView.FIT_WIDTH;
         session.progress().zoom = 1f;
-        session.reader.canvas.setDocument(session.renderer(), session.document().pages(), session.progress());
+        session.reader.canvas.setDocument(session.renderer(), session.document().pages(), session.progress(),
+                session.preferences.splitWidePages(session.document().key()), false);
         session.reader.updatePosition(session.reader.canvas.page(), session.reader.canvas.pageEnd(), session.document().count());
         session.reader.updateZoom(session.reader.canvas.zoomMode(), session.reader.canvas.zoom(),
                 session.reader.canvas.zoomGesturesLocked());
@@ -210,7 +213,7 @@ final class ContinuousSeriesController {
         ComicDocument opened = null;
         TileRenderer openedRenderer = null;
         try {
-            if (Thread.currentThread().isInterrupted() || generation != session.openGeneration) return;
+            if (!isAdjacentCurrent(uriKey, generation, request)) return;
             Uri uri = Uri.parse(uriKey);
             ReadingProgress saved = session.database.get(uriKey);
             if (saved.uri.isEmpty()) throw new IOException("Library item is no longer available.");
@@ -220,18 +223,7 @@ final class ContinuousSeriesController {
             opened = ComicDocumentFactory.open(
                     session.context, uri, document, direction > 0 ? 0 : Integer.MAX_VALUE,
                     cachedPages, saved.documentSize, saved.documentModified, null);
-            if (opened instanceof ImageFolderDocument folder) {
-                session.database.reconcileImageFolder(folder);
-            }
-            session.database.storePublicationMetadata(opened.key(), opened.metadata());
-            session.database.updateTitle(opened.key(), opened.title());
-            ReadingProgress activated = session.database.get(opened.key());
-            activated.pageCount = opened.count();
-            activated.indexedPages = opened.indexedPages();
-            activated.indexComplete = opened.isIndexComplete();
-            activated.documentSize = opened.documentSize();
-            activated.documentModified = opened.documentModified();
-            activated.readingMode = ComicCanvasView.CONTINUOUS;
+            if (!isAdjacentCurrent(uriKey, generation, request)) return;
             ComicDocument readyDocument = opened;
             openedRenderer = new TileRenderer(
                     session.context,
@@ -239,9 +231,23 @@ final class ContinuousSeriesController {
                     session.reader.canvas::postInvalidateOnAnimation,
                     message -> Toast.makeText(session.context, message, Toast.LENGTH_LONG).show(),
                     session.renderCoordinator);
+            ReadingProgress activated = publishAdjacent(session.database, opened, uriKey, seriesId,
+                    pending, request, () -> isAdjacentGenerationCurrent(generation));
+            if (activated == null) {
+                session.mainHandler.post(() -> {
+                    if (pending.complete(uriKey, request)) updateContinuousBoundaries();
+                });
+                return;
+            }
+            activated.pageCount = opened.count();
+            activated.indexedPages = opened.indexedPages();
+            activated.indexComplete = opened.isIndexComplete();
+            activated.documentSize = opened.documentSize();
+            activated.documentModified = opened.documentModified();
+            activated.readingMode = ComicCanvasView.CONTINUOUS;
             DocumentResources resource = new DocumentResources(
                     readyDocument, openedRenderer, activated);
-            session.mainHandler.post(() -> {
+            if (session.mainHandler.post(() -> {
                 boolean currentRequest = pending.complete(uriKey, request);
                 if (!currentRequest || generation != session.openGeneration || session.destroyed || !session.reader.canvas.isContinuous() ||
                         session.progress() == null || session.progress().seriesId != seriesId) {
@@ -253,13 +259,11 @@ final class ContinuousSeriesController {
                 refreshContinuousDocuments(
                         session.document().key(), session.reader.canvas.page(), session.reader.canvas.pageRatio());
                 session.indexing.startContinuousBackgroundIndex(resource, generation);
-            });
-        } catch (IOException | RuntimeException error) {
-            try {
-                if (openedRenderer != null) openedRenderer.close();
-            } finally {
-                if (opened != null) opened.close();
+            })) {
+                opened = null;
+                openedRenderer = null;
             }
+        } catch (IOException | RuntimeException error) {
             String message = session.safeMessage(error);
             session.mainHandler.post(() -> {
                 if (!pending.complete(uriKey, request)) return;
@@ -267,6 +271,51 @@ final class ContinuousSeriesController {
                 continuousErrors.put(uriKey, message);
                 installContinuousNotice(uriKey, generation, seriesId);
             });
+        } finally {
+            if (openedRenderer != null) {
+                ComicDocument rejected = opened;
+                openedRenderer.closeAfter(rejected::close);
+            } else if (opened != null) {
+                opened.close();
+            }
+        }
+    }
+
+    private boolean isAdjacentCurrent(String uriKey, int generation, PendingRequests.Request request) {
+        return isAdjacentGenerationCurrent(generation) && pending.isCurrent(uriKey, request);
+    }
+
+    private boolean isAdjacentGenerationCurrent(int generation) {
+        return !Thread.currentThread().isInterrupted() && !session.destroyed &&
+                generation == session.openGeneration;
+    }
+
+    static ReadingProgress publishAdjacent(LibraryDatabase database, ComicDocument opened,
+            String uriKey, long seriesId, PendingRequests pending, PendingRequests.Request request,
+            BooleanSupplier generationIsCurrent) {
+        var db = database.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (!generationIsCurrent.getAsBoolean() || !pending.isCurrent(uriKey, request) ||
+                    !uriKey.equals(opened.key())) return null;
+            ReadingProgress current = database.get(uriKey);
+            if (current.uri.isEmpty() || !current.available || current.seriesId != seriesId) return null;
+            if (opened instanceof ImageFolderDocument folder) {
+                database.reconcileImageFolder(folder);
+            }
+            database.storePublicationMetadata(uriKey, opened.metadata());
+            database.updateTitle(uriKey, opened.title());
+            ReadingProgress activated = database.get(uriKey);
+            // Manifest reconciliation can be slow. Hold the request lock only to
+            // authorize the commit, so cancellation before publication rolls back all writes.
+            boolean published = pending.runIfCurrent(uriKey, request, () -> {
+                if (!generationIsCurrent.getAsBoolean()) return false;
+                db.setTransactionSuccessful();
+                return true;
+            });
+            return published ? activated : null;
+        } finally {
+            db.endTransaction();
         }
     }
 

@@ -25,6 +25,9 @@ public final class FixtureGrantActivity extends Activity {
                 ImageFolderDocumentsProvider.authority(targetPackage), "images"),
                 Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION |
                         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        grantUriPermission(targetPackage,
+                DocumentsContract.buildDocumentUri(authority, "backup-output"),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         finish();
     }
 }

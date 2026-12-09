@@ -1,6 +1,6 @@
 # ComicViewer 1.5.0
 
-Release candidate prepared 2 November 2026.
+Released 2 November 2026.
 
 This release adds more control over the library layout and improves rendering
 recovery and memory budgeting.

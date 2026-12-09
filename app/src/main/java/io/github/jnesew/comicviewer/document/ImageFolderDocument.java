@@ -56,7 +56,7 @@ public final class ImageFolderDocument implements ComicDocument {
         int target = Math.max(0, Math.min(preferredPage, entries.size() - 1));
         PageInfo first = decodeInfo(target);
         for (int page = 0; page < entries.size(); page++) {
-            info.set(page, new PageInfo(entries.get(page).uri.toString(), first.width, first.height));
+            info.set(page, new PageInfo(entries.get(page).uri.toString(), first.width, first.height, false));
         }
         info.set(target, first);
         indexed[target] = true;

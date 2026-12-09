@@ -110,21 +110,33 @@ final class DocumentIndexCoordinator {
             if (!current(resource, generation)) return;
             // An older reader may have cached page zero before interpreting FrontCover metadata.
             if (CoverStore.exists(item.coverPath) && resource.document.metadata().coverPage(resource.document.count()) == 0) return;
-            String path = CoverStore.ensureCover(session.context, resource.document);
-            synchronized (resource) {
-                if (!current(resource, generation)) return;
-                session.database.setCover(key, path, LibraryDatabase.COVER_READY);
+            try (CoverStore.Candidate cover = CoverStore.prepare(session.context, resource.document)) {
+                String path = cover.path();
+                synchronized (resource) {
+                    var db = session.database.getWritableDatabase();
+                    db.beginTransaction();
+                    String oldCover;
+                    try {
+                        ReadingProgress latest = session.database.get(key);
+                        if (!current(resource, generation) || latest.uri.isEmpty() ||
+                                latest.addedAt != item.addedAt) return;
+                        oldCover = latest.coverPath;
+                        session.database.setCover(key, path, LibraryDatabase.COVER_READY);
+                        db.setTransactionSuccessful();
+                    } finally { db.endTransaction(); }
+                    cover.committedReplacing(oldCover);
+                }
+                session.mainHandler.post(() -> {
+                    if (!current(resource, generation)) return;
+                    resource.progress.coverPath = path;
+                    resource.progress.coverState = LibraryDatabase.COVER_READY;
+                    session.host.onLibraryChanged();
+                });
             }
-            session.mainHandler.post(() -> {
-                if (!current(resource, generation)) return;
-                resource.progress.coverPath = path;
-                resource.progress.coverState = LibraryDatabase.COVER_READY;
-                session.host.onLibraryChanged();
-            });
         } catch (IOException | RuntimeException error) {
             synchronized (resource) {
                 if (current(resource, generation)) {
-                    session.database.setCover(key, "", LibraryDatabase.COVER_FAILED);
+                    session.database.markPendingCoverFailed(key);
                 }
             }
         } finally {

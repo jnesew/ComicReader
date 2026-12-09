@@ -40,8 +40,10 @@ public final class CoverStoreTests {
                 String cover = null;
                 try {
                     archive(instrumentation, source, image, epub);
-                    try (ComicDocument document = open(context, source)) {
-                        cover = CoverStore.ensureCover(context, document);
+                    try (ComicDocument document = open(context, source);
+                         CoverStore.Candidate candidate = CoverStore.prepare(context, document)) {
+                        cover = candidate.path();
+                        candidate.committedReplacing(null);
                     }
                     Bitmap bitmap = BitmapFactory.decodeFile(cover);
                     check(bitmap != null, "Missing cover for " + image + ", EPUB=" + epub);
@@ -107,22 +109,22 @@ public final class CoverStoreTests {
             // The valid reading page has different dimensions from the separately declared cover.
             archive(instrumentation, source, "oversized.png", true);
             try (ComicDocument document = open(context, source)) {
-                try {
-                    CoverStore.ensureCover(context, document);
+                try (CoverStore.Candidate ignored = CoverStore.prepare(context, document)) {
                     throw new AssertionError("Oversized cover was accepted");
                 } catch (InputLimits.LimitExceededException expected) { }
             }
             cleanTemporaryFiles(context, source);
-            check(!new File(context.getFilesDir(), "covers/" + CacheKey.digest(Uri.fromFile(source).toString()) + ".jpg").exists(),
-                    "Failed cover left a completed thumbnail");
+            String prefix = CacheKey.digest(Uri.fromFile(source).toString()) + "-";
+            String[] covers = new File(context.getFilesDir(), "covers").list((dir, name) -> name.startsWith(prefix));
+            check(covers != null && covers.length == 0, "Failed cover left a completed thumbnail");
         } catch (IOException error) { throw new AssertionError(error); }
         finally { source.delete(); }
     }
 
     private static void cleanTemporaryFiles(Context context, File source) {
         String key = CacheKey.digest(Uri.fromFile(source).toString());
-        check(!new File(context.getCacheDir(), "cover_sources/" + key + ".image").exists(), "Extracted cover was retained");
-        check(!new File(context.getFilesDir(), "covers/" + key + ".jpg.partial").exists(), "Partial cover was retained");
+        String[] extracted = new File(context.getCacheDir(), "cover_sources").list((dir, name) -> name.startsWith(key));
+        check(extracted != null && extracted.length == 0, "Extracted cover was retained");
     }
 
     private static ComicDocument open(Context context, File file) throws IOException {

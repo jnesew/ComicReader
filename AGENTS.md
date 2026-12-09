@@ -5,7 +5,7 @@ keep public documentation useful to users and developers.
 
 ## Project and setup
 
-ComicViewer is an offline Android comic reader. The repository is named ComicReader;
+PComics is an offline Android comic reader. The repository is named ComicReader;
 the application ID is `io.github.jnesew.comicviewer`. It uses one Gradle application
 module, Java 17, native Android Views, platform document APIs, and SQLite.
 

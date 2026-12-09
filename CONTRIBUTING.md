@@ -1,6 +1,6 @@
-# Contributing to ComicViewer
+# Contributing to PComics
 
-ComicViewer welcomes focused bug reports and contributions that preserve its purpose as a small,
+PComics welcomes focused bug reports and contributions that preserve its purpose as a small,
 offline comic reader.
 
 ## Project constraints
@@ -20,7 +20,7 @@ outside the project's scope.
 
 ## Before opening an issue
 
-Search existing issues first. For a bug, include the ComicViewer and Android versions, comic format,
+Search existing issues first. For a bug, include the PComics and Android versions, comic format,
 expected behavior, observed behavior, and minimal reproduction steps. Do not upload private,
 copyrighted, or sensitive comics. Use [private vulnerability reporting](SECURITY.md) for security
 issues.

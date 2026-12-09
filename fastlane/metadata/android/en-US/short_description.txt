@@ -1,1 +1,1 @@
-Offline comic reader for CBZ, PDF and image-based EPUB
+Offline comic reader for CBZ, PDF, image-based EPUB and image folders

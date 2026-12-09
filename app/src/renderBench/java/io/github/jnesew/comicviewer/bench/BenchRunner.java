@@ -102,8 +102,8 @@ final class BenchRunner {
                     .put("history_fallback", policy.tuning.historyFallback);
             frames = host.beginFrames(); metrics.start(SystemClock.elapsedRealtimeNanos());
             measure("open", "command_to_exact", () -> {
-                long draws = metrics.draws(); long at = SystemClock.elapsedRealtimeNanos();
-                host.ui(() -> {
+                long at = SystemClock.elapsedRealtimeNanos();
+                long draws = dispatchCommand(() -> {
                     canvas.setRenderExperiment(policy.tuning, metrics); canvas.setBufferingLevel(BufferingPolicy.HIGH);
                     canvas.setDocument(renderers.get(0), documents.get(0).pages(), position);
                     if (documents.size() > 1) {
@@ -112,7 +112,7 @@ final class BenchRunner {
                                 documents.get(i).key(), "Synthetic " + i, renderers.get(i), documents.get(i).pages()));
                         canvas.setContinuousDocuments(adjacent, documents.get(0).key(), 0, 0);
                     }
-                    host.showCanvas(canvas, caseId); return null;
+                    host.showCanvas(canvas, caseId);
                 });
                 return awaitReady(draws, at, false);
             }, settle());
@@ -232,8 +232,8 @@ final class BenchRunner {
         if (plan.roundTwo()) measure("burst_jump", "last_command_to_exact", () -> {
             host.ui(() -> { showTarget(Math.min(2, last), false); return null; }); dwell(32);
             host.ui(() -> { showTarget(last, true); return null; }); dwell(32);
-            long draws = metrics.draws(), at = SystemClock.elapsedRealtimeNanos();
-            host.ui(() -> { showTarget(0, false); return null; });
+            long at = SystemClock.elapsedRealtimeNanos();
+            long draws = dispatchCommand(() -> showTarget(0, false));
             return awaitReady(draws, at, false);
         }, settle());
     }
@@ -252,16 +252,23 @@ final class BenchRunner {
     }
     private void command(String name, Runnable command, int hold) throws Exception {
         measure(name, "command_to_exact", () -> {
-            long draws = metrics.draws(), at = SystemClock.elapsedRealtimeNanos();
-            host.ui(() -> { command.run(); return null; }); return awaitReady(draws, at, false);
+            long at = SystemClock.elapsedRealtimeNanos();
+            return awaitReady(dispatchCommand(command), at, false);
         }, hold);
+    }
+    private long dispatchCommand(Runnable command) throws Exception {
+        return host.ui(() -> {
+            long before = metrics.draws();
+            command.run();
+            return before;
+        });
     }
     private double awaitReady(long previousDraws, long start, boolean waitForMotion) throws Exception {
         boolean ready = false;
         while (SystemClock.elapsedRealtimeNanos() - start < 8_000_000_000L) {
             check(); if (renderError.get() != null) throw new IllegalStateException(renderError.get());
-            if (metrics.draws() > previousDraws && metrics.missingFraction() < .00001 &&
-                    (!waitForMotion || !host.ui(canvas::isMotionRunning))) { ready = true; break; }
+            if ((!waitForMotion || !host.ui(canvas::isMotionRunning)) &&
+                    metrics.hasExactFrameAfter(previousDraws)) { ready = true; break; }
             Thread.sleep(16);
         }
         double elapsed = (SystemClock.elapsedRealtimeNanos() - start) / 1e6;
@@ -280,9 +287,13 @@ final class BenchRunner {
                 dwell(duration / 15); touch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE,
                         bounds.width() / 2f, start + (end - start) * i / 15f);
             }
-            long draws = metrics.draws(); touch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, bounds.width() / 2f, end);
+            long draws = dispatchCommand(() -> {
+                dispatchTouch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP,
+                        bounds.width() / 2f, end);
+                canvas.postInvalidateOnAnimation();
+            });
             if (!plan.roundTwo()) dwell(500);
-            return awaitReady(Math.max(0, draws - 1), SystemClock.elapsedRealtimeNanos(), plan.roundTwo());
+            return awaitReady(draws, SystemClock.elapsedRealtimeNanos(), plan.roundTwo());
         }, settle());
     }
     private void observe(String name, long duration) throws Exception { measure(name, "observation_only", () -> { dwell(duration); return null; }, 0); }
@@ -320,8 +331,7 @@ final class BenchRunner {
                     .put("motion_duration_ms", (ended - started) / 1e6)
                     .put("metrics_delta", delta(beforeMotion, metrics.snapshot(ended)))
                     .put("delivered_viewports_per_second", distance / bounds.height() * 1e9 / Math.max(1, ended - started));
-            long draws = metrics.draws();
-            host.ui(() -> { canvas.postInvalidateOnAnimation(); return null; });
+            long draws = dispatchCommand(canvas::postInvalidateOnAnimation);
             return awaitReady(draws, SystemClock.elapsedRealtimeNanos(), true);
         }, settle(), motion);
     }
@@ -359,8 +369,7 @@ final class BenchRunner {
             motion.put("delivered_scroll_viewports", distance).put("motion_duration_ms", (ended - started) / 1e6)
                     .put("delivered_viewports_per_second", distance * 1e9 / Math.max(1, ended - started))
                     .put("metrics_delta", delta(before, metrics.snapshot(ended)));
-            long draws = metrics.draws();
-            host.ui(() -> { canvas.postInvalidateOnAnimation(); return null; });
+            long draws = dispatchCommand(canvas::postInvalidateOnAnimation);
             return awaitReady(draws, SystemClock.elapsedRealtimeNanos(), false);
         }, settle(), motion);
     }
@@ -416,9 +425,13 @@ final class BenchRunner {
     }
     private void touch(long down, long at, int action, float x, float y) throws Exception {
         host.ui(() -> {
-            MotionEvent event = MotionEvent.obtain(down, at, action, x, y, 0);
-            try { canvas.dispatchTouchEvent(event); } finally { event.recycle(); } return null;
+            dispatchTouch(down, at, action, x, y);
+            return null;
         });
+    }
+    private void dispatchTouch(long down, long at, int action, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(down, at, action, x, y, 0);
+        try { canvas.dispatchTouchEvent(event); } finally { event.recycle(); }
     }
     private void dwell(long millis) throws InterruptedException {
         long until = SystemClock.elapsedRealtime() + millis;

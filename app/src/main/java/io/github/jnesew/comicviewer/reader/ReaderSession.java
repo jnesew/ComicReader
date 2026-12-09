@@ -23,6 +23,7 @@ import io.github.jnesew.comicviewer.render.TileRenderer;
 import io.github.jnesew.comicviewer.render.RenderCoordinator;
 import io.github.jnesew.comicviewer.library.LibraryImportCoordinator;
 import io.github.jnesew.comicviewer.ui.ReaderScreen;
+import io.github.jnesew.comicviewer.ui.dialog.VisualPageJumpDialog;
 import io.github.jnesew.comicviewer.util.Ui;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -61,6 +62,8 @@ public final class ReaderSession implements AutoCloseable {
     private final PendingRequests opening = new PendingRequests();
     volatile DocumentResources active;
     PagePreviewLoader pagePreviewLoader;
+    VisualPageJumpDialog visualPageJump;
+    android.app.AlertDialog numericPageJump;
     volatile boolean readerActive;
     volatile boolean comicOpening;
     volatile int openGeneration;
@@ -121,6 +124,7 @@ public final class ReaderSession implements AutoCloseable {
         indexing.awaitStopped();
     }
     public void trimMemory() {
+        dismissVisualPageJump();
         trimSpeculativeMemory();
         if (pagePreviewLoader != null) pagePreviewLoader.trimMemory();
         trimReaderMemory();
@@ -145,6 +149,7 @@ public final class ReaderSession implements AutoCloseable {
         }
     }
     public void trimBackgroundMemory() {
+        dismissVisualPageJump();
         pauseSpeculative();
         if (pagePreviewLoader != null) pagePreviewLoader.trimMemory();
         trimReaderMemory();
@@ -195,53 +200,45 @@ public final class ReaderSession implements AutoCloseable {
         int generation = ++openGeneration;
         PendingRequests.Request request = opening.begin("active");
         host.onOpening(context.getString(R.string.reader_opening));
-        archiveLoader.execute(() -> {
-            boolean created = false;
+        request.attach(archiveLoader.submit(() -> {
             ComicDocument pendingDocument = null;
             try {
                 DocumentInfo document = ComicDocumentFactory.describe(context, uri);
                 String sample = manualImport
                         ? imports.sampleContent(uri, document.size) : "";
+                String full = manualImport
+                        ? imports.fingerprintImport(uri, document.size, sample) : "";
                 // Describing a missing SAF document can return its URI as a fallback title.
                 // Do not persist that description (or reset its index/grouping) before open succeeds.
                 ReadingProgress saved = database.get(uri.toString());
-                List<PageInfo> cachedPages = saved.indexComplete
+                boolean verifyPreviousContent = manualImport &&
+                        !android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(document.mimeType);
+                boolean contentChanged = LibraryDatabase.mustRefreshImportedContent(
+                        saved, document.size, document.modified, sample, full, verifyPreviousContent);
+                List<PageInfo> cachedPages = saved.indexComplete && !contentChanged
                         ? database.pageIndex(saved.uri) : Collections.emptyList();
                 int openingPage = switch (openPosition) {
                     case BEGINNING -> 0;
                     case END -> Integer.MAX_VALUE;
                     default -> saved.page;
                 };
+                if (!isOpeningCurrent(generation, request)) return;
                 ComicDocument opened = ComicDocumentFactory.open(
                         context, uri, document, openingPage, cachedPages,
                         saved.documentSize, saved.documentModified, message ->
                         mainHandler.post(() -> {
-                            if (generation == openGeneration) host.onOpeningMessage(message);
+                            if (isOpeningCurrent(generation, request)) host.onOpeningMessage(message);
                         }));
                 pendingDocument = opened;
-                created = saved.uri.isEmpty();
-                database.ensureImported(
-                        uri.toString(), opened.title(), document.size, document.modified);
-                if (manualImport) {
-                    database.markManualSource(opened.key());
-                    if (!sample.isEmpty()) {
-                        database.setLibraryFingerprint(
-                                opened.key(), document.size, sample, saved.contentFingerprint);
-                    }
-                }
-                if (opened instanceof ImageFolderDocument folder) {
-                    database.reconcileImageFolder(folder);
-                    // Folder covers may change independently of the directory timestamp.
-                    database.setCover(opened.key(), "", LibraryDatabase.COVER_PENDING);
-                }
-                database.updateTitle(opened.key(), opened.title());
-                imports.applySeriesMetadata(opened, null);
-                ReadingProgress activated = database.get(opened.key());
+                if (!isOpeningCurrent(generation, request)) return;
+                ReadingProgress activated = publishOpenedComic(opened, document, manualImport,
+                        sample, full, verifyPreviousContent, generation, request);
+                if (activated == null) return;
                 activated.readingMode = readingModeOverride != null
                         ? ReaderDefaults.normalizeLayout(readingModeOverride)
                         : ReaderDefaults.layout(activated.readingMode,
                                 activated.readingModeOverride, preferences.defaultReadingLayout());
-                mainHandler.post(() -> {
+                if (mainHandler.post(() -> {
                     if (!opening.complete("active", request) || destroyed ||
                             generation != openGeneration || host.isFinishing()) {
                         opened.close();
@@ -250,14 +247,8 @@ public final class ReaderSession implements AutoCloseable {
                     activateArchive(opened, activated, openPosition);
                     host.onLoadingFinished();
                     indexing.startBackgroundIndex(active, generation);
-                });
-                pendingDocument = null;
+                })) pendingDocument = null;
             } catch (IOException | RuntimeException error) {
-                if (pendingDocument != null) pendingDocument.close();
-                if (created) {
-                    String cover = database.forget(uri.toString());
-                    CoverStore.delete(context, cover);
-                }
                 mainHandler.post(() -> {
                     if (!opening.complete("active", request) || destroyed ||
                             generation != openGeneration || host.isFinishing()) return;
@@ -270,8 +261,52 @@ public final class ReaderSession implements AutoCloseable {
                     }
                     host.onError(context.getString(R.string.error_open_comic), safeMessage(error));
                 });
+            } finally {
+                if (pendingDocument != null) pendingDocument.close();
             }
-        });
+        }));
+    }
+
+    private boolean isOpeningCurrent(int generation, PendingRequests.Request request) {
+        return !destroyed && generation == openGeneration &&
+                opening.isCurrent("active", request);
+    }
+
+    private ReadingProgress publishOpenedComic(ComicDocument opened, DocumentInfo document,
+            boolean manualImport, String sample, String full, boolean verifyPreviousContent,
+            int generation, PendingRequests.Request request) {
+        var db = database.getWritableDatabase();
+        ReadingProgress activated;
+        String oldCover;
+        db.beginTransaction();
+        try {
+            if (!isOpeningCurrent(generation, request)) return null;
+            oldCover = database.get(opened.key()).coverPath;
+            database.ensureImported(opened.key(), opened.title(), document.size, document.modified,
+                    sample, full, verifyPreviousContent);
+            if (manualImport) database.markManualSource(opened.key());
+            if (opened instanceof ImageFolderDocument folder) {
+                database.reconcileImageFolder(folder);
+                // Folder covers may change independently of the directory timestamp.
+                database.setCover(opened.key(), "", LibraryDatabase.COVER_PENDING);
+            }
+            imports.applySeriesMetadata(opened, null);
+            activated = database.get(opened.key());
+            // Cancellation and commit authorization are ordered by the exact request. The worker
+            // can roll back a long manifest update without holding the request lock during it.
+            boolean publish = opening.runIfCurrent("active", request, () -> {
+                if (destroyed || generation != openGeneration ||
+                        Thread.currentThread().isInterrupted()) return false;
+                db.setTransactionSuccessful();
+                return true;
+            });
+            if (!publish) return null;
+        } finally {
+            db.endTransaction();
+        }
+        // A replaced file or a refreshed image folder detached this path at commit.
+        if (!oldCover.equals(activated.coverPath)) CoverStore.delete(context, oldCover);
+        return activated;
     }
 
     void activateArchive(
@@ -320,6 +355,7 @@ public final class ReaderSession implements AutoCloseable {
         }
         pagePreviewLoader = new PagePreviewLoader(
                 opened,
+                context.getCacheDir(),
                 Ui.dp(context, 112),
                 Ui.dp(context, 144),
                 new PagePreviewLoader.Callback() {
@@ -340,7 +376,8 @@ public final class ReaderSession implements AutoCloseable {
                 opened.suggestedRightToLeft()));
         reader.canvas.setCanvasColor(preferences.canvasColor());
         reader.setUnavailable(opened.isUnavailable());
-        reader.canvas.setDocument(renderer(), opened.pages(), progress());
+        reader.canvas.setDocument(renderer(), opened.pages(), progress(),
+                preferences.splitWidePages(opened.key()), openPosition == OpenPosition.END);
         reader.setTitle(progress().title);
         reader.setIssueDetailsAvailable(io.github.jnesew.comicviewer.ui.PublicationDetails.hasFields(
                 opened.isUnavailable() ? database.publicationMetadata(opened.key()) : opened.metadata()));
@@ -362,10 +399,12 @@ public final class ReaderSession implements AutoCloseable {
     }
 
     void replacePagePreview(ComicDocument document) {
+        dismissPageNavigation();
         reader.dismissPagePreview();
         if (pagePreviewLoader != null) pagePreviewLoader.close();
         pagePreviewLoader = new PagePreviewLoader(
                 document,
+                context.getCacheDir(),
                 Ui.dp(context, 112),
                 Ui.dp(context, 144),
                 new PagePreviewLoader.Callback() {
@@ -381,7 +420,21 @@ public final class ReaderSession implements AutoCloseable {
                 });
     }
 
+    private void dismissVisualPageJump() {
+        VisualPageJumpDialog previous = visualPageJump;
+        visualPageJump = null;
+        if (previous != null) previous.dismiss();
+    }
+
+    void dismissPageNavigation() {
+        dismissVisualPageJump();
+        android.app.AlertDialog previous = numericPageJump;
+        numericPageJump = null;
+        if (previous != null) previous.dismiss();
+    }
+
     void closeCurrentArchive() {
+        dismissPageNavigation();
         continuous.cancelContinuousPrefetch();
         reader.dismissPagePreview();
         reader.canvas.clearDocument();

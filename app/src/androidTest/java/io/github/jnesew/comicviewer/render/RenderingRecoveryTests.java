@@ -17,6 +17,8 @@ import io.github.jnesew.comicviewer.document.DocumentInfo;
 import io.github.jnesew.comicviewer.model.PageInfo;
 import io.github.jnesew.comicviewer.util.InputLimits;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -443,6 +445,40 @@ public final class RenderingRecoveryTests {
         }
     }
 
+    public static void rasterPreviewFromOnePageRead(Instrumentation instrumentation) {
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        Bitmap page = Bitmap.createBitmap(96, 48, Bitmap.Config.ARGB_8888);
+        try {
+            page.eraseColor(Color.BLUE);
+            check(page.compress(Bitmap.CompressFormat.PNG, 100, encoded), "PNG encode failed");
+        } finally {
+            page.recycle();
+        }
+        byte[] png = encoded.toByteArray();
+        AtomicInteger opens = new AtomicInteger();
+        Document document = new Document(List.of(new PageInfo("page", 96, 48))) {
+            @Override public boolean supportsRenderedTiles() { return false; }
+            @Override public InputStream openPage(int index) {
+                opens.incrementAndGet();
+                return new ByteArrayInputStream(png);
+            }
+        };
+        AtomicReference<Bitmap> result = new AtomicReference<>();
+        CountDownLatch delivered = new CountDownLatch(1);
+        try (PagePreviewLoader loader = new PagePreviewLoader(document, instrumentation.getTargetContext().getCacheDir(),
+                32, 32, new PagePreviewLoader.Callback() {
+                    @Override public void onPreviewReady(int index, Bitmap bitmap) { result.set(bitmap); delivered.countDown(); }
+                    @Override public void onPreviewUnavailable(int index) { delivered.countDown(); }
+                })) {
+            instrumentation.runOnMainSync(() -> loader.request(0));
+            await(delivered, "Raster preview did not complete");
+            Bitmap preview = result.get();
+            check(preview != null && preview.getWidth() == 32 && preview.getHeight() == 16 &&
+                    preview.getPixel(16, 8) == Color.BLUE, "Raster preview lost image, size or aspect");
+            check(opens.get() == 1, "Raster preview must use a single provider read");
+        }
+    }
+
     public static void previewTrimRejectsInFlightOutput(Instrumentation instrumentation) {
         CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
         CountDownLatch delivered = new CountDownLatch(1);
@@ -457,7 +493,8 @@ public final class RenderingRecoveryTests {
                 return result;
             }
         };
-        try (PagePreviewLoader loader = new PagePreviewLoader(document, 32, 32, new PagePreviewLoader.Callback() {
+        try (PagePreviewLoader loader = new PagePreviewLoader(document, instrumentation.getTargetContext().getCacheDir(),
+                32, 32, new PagePreviewLoader.Callback() {
             @Override public void onPreviewReady(int page, Bitmap bitmap) { deliveries.incrementAndGet(); delivered.countDown(); }
             @Override public void onPreviewUnavailable(int page) { throw new AssertionError("Unexpected preview error"); }
         })) {

@@ -240,7 +240,11 @@ public final class LibraryFolderScanner {
                             longValue(cursor, sizeColumn), longValue(cursor, modifiedColumn),
                             relativePath, folder.seriesFolderKey, folder.seriesFolderName));
                 }
-                if (cacheable && !cancellation.isCancelled() && !summary.bounded) {
+                var extras = cursor.getExtras();
+                if (extras.getBoolean(DocumentsContract.EXTRA_LOADING, false) ||
+                        extras.containsKey(DocumentsContract.EXTRA_ERROR)) {
+                    summary.providerErrors++;
+                } else if (cacheable && !cancellation.isCancelled() && !summary.bounded) {
                     directoryCache.put(cacheKey, observed);
                 }
             } catch (SecurityException | IllegalArgumentException exception) {

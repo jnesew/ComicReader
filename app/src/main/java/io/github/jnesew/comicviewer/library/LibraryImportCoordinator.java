@@ -24,6 +24,7 @@ import android.content.Context;
 
 /** Owns import/backfill tasks and their temporary documents. Reader indexing only shares job claims. */
 public final class LibraryImportCoordinator implements AutoCloseable {
+    private static final long MAX_MANUAL_FINGERPRINT_BYTES = 128L * 1024L * 1024L;
     public interface Listener {
         void onLibraryChanged();
         void onImportFinished(int count);
@@ -79,11 +80,7 @@ public final class LibraryImportCoordinator implements AutoCloseable {
         libraryWorker.execute(() -> {
             for (ReadingProgress item : database.coversNeedingBackfill(200)) {
                 if (destroyed || Thread.currentThread().isInterrupted()) return;
-                try {
-                    processLibraryItem(Uri.parse(item.uri), false);
-                } catch (RuntimeException ignored) {
-                    database.setCover(item.uri, "", LibraryDatabase.COVER_FAILED);
-                }
+                processLibraryItem(Uri.parse(item.uri), false, null, false, item);
             }
         });
     }
@@ -120,8 +117,9 @@ public final class LibraryImportCoordinator implements AutoCloseable {
     /** Hash a few legacy imports per launch without delaying library presentation. */
     public void startFingerprintBackfill() {
         libraryWorker.execute(() -> {
-            long remainingBytes = 128L * 1024L * 1024L;
+            long remainingBytes = MAX_MANUAL_FINGERPRINT_BYTES;
             int remainingFiles = 4;
+            long generation = database.captureVerificationGeneration();
             for (ReadingProgress item : database.manualFingerprintBackfill(16)) {
                 if (destroyed || Thread.currentThread().isInterrupted()) return;
                 if (remainingFiles == 0 || item.documentSize > remainingBytes) continue;
@@ -136,13 +134,12 @@ public final class LibraryImportCoordinator implements AutoCloseable {
                     String sample = ContentFingerprint.sample(context, uri, current.size);
                     if (!item.sampleSignature.isEmpty() &&
                             !item.sampleSignature.equals(sample)) continue;
-                    String full = ContentFingerprint.full(context, uri);
+                    String full = ContentFingerprint.full(context, uri, MAX_MANUAL_FINGERPRINT_BYTES);
                     if (!sample.equals(ContentFingerprint.sample(context, uri, current.size)) ||
                             destroyed || Thread.currentThread().isInterrupted()) continue;
                     DocumentInfo after = ComicDocumentFactory.describe(context, uri);
                     if (after.size == current.size && after.modified == current.modified) {
-                        database.retainManualFingerprint(item.uri, current.size,
-                                current.modified, sample, full);
+                        database.retainManualFingerprint(item, generation, sample, full);
                     }
                 } catch (IOException | RuntimeException ignored) {
                     // Missing grants and short-lived providers leave the existing entry intact.
@@ -153,105 +150,121 @@ public final class LibraryImportCoordinator implements AutoCloseable {
         });
     }
 
-    boolean processLibraryItem(Uri uri, boolean buildFullIndex) {
-        return processLibraryItem(uri, buildFullIndex, null, false);
-    }
-
     boolean processLibraryItem(
             Uri uri,
             boolean buildFullIndex,
             LibraryFolderScanner.Entry sourceEntry,
             boolean manualImport) {
+        return processLibraryItem(uri, buildFullIndex, sourceEntry, manualImport, null);
+    }
+
+    private boolean processLibraryItem(
+            Uri uri, boolean buildFullIndex, LibraryFolderScanner.Entry sourceEntry,
+            boolean manualImport, ReadingProgress backfill) {
         String key = uri.toString();
         if (!libraryJobs.add(key)) return false;
-        boolean created = false;
         try {
             DocumentInfo document = ComicDocumentFactory.describe(context, uri);
             String sample = manualImport
                     ? sampleContent(uri, document.size) : "";
-            created = database.get(key).uri.isEmpty();
-            ReadingProgress item = database.ensureImported(
-                    key, document.title, document.size, document.modified);
-            if (manualImport) {
-                database.markManualSource(key);
-                if (!sample.isEmpty()) {
-                    database.setLibraryFingerprint(
-                            key, document.size, sample, item.contentFingerprint);
-                }
-            }
-            List<PageInfo> cachedPages = item.indexComplete
+            String full = manualImport ? fingerprintImport(uri, document.size, sample) : "";
+            ReadingProgress item = database.get(key);
+            if (backfill != null && !samePendingCover(backfill, item)) return false;
+            boolean verifyPreviousContent = manualImport &&
+                    !android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(document.mimeType);
+            boolean contentChanged = LibraryDatabase.mustRefreshImportedContent(
+                    item, document.size, document.modified, sample, full, verifyPreviousContent);
+            List<PageInfo> cachedPages = item.indexComplete && !contentChanged
                     ? database.pageIndex(key) : Collections.emptyList();
+            if (destroyed || Thread.currentThread().isInterrupted()) return false;
             try (ComicDocument opened = ComicDocumentFactory.open(
                     context, uri, document, item.page, cachedPages,
                     item.documentSize, item.documentModified, null)) {
-                if (manualImport && opened instanceof ImageFolderDocument folder) {
-                    database.reconcileImageFolder(folder);
-                }
-                database.updateTitle(key, opened.title());
-                applySeriesMetadata(opened, sourceEntry);
-                if (!CoverStore.exists(item.coverPath) || opened.metadata().coverPage(opened.count()) != 0) {
-                    String cover = CoverStore.ensureCover(context, opened);
-                    database.setCover(key, cover, LibraryDatabase.COVER_READY);
-                }
-                if (manualImport || !(opened instanceof ImageFolderDocument)) {
-                    database.updateArchiveState(key, opened.count(), opened.indexedPages(),
-                            opened.isIndexComplete(), opened.documentSize(), opened.documentModified());
-                }
-                mainHandler.post(() -> {
-                    if (!destroyed) notifyChanged();
-                });
-                if (buildFullIndex && !opened.isIndexComplete()) {
+                boolean buildIndex = buildFullIndex && !opened.isIndexComplete();
+                if (buildIndex) {
                     opened.buildPageIndex(context, null, new ComicDocument.IndexCallback() {
-                        @Override public boolean isCancelled() {
-                            return destroyed || Thread.currentThread().isInterrupted();
-                        }
-                        @Override
-                        public void onProgress(int indexedPages, int pageCount) {
-                            database.updateArchiveState(key, pageCount, indexedPages, false,
-                                    opened.documentSize(), opened.documentModified());
-                        }
-
-                        @Override
-                        public void onPagesUpdated() {
-                        }
-
-                        @Override
-                        public void onComplete(List<PageInfo> pages) {
-                            database.replacePageIndex(key, pages);
-                        }
+                        @Override public boolean isCancelled() { return destroyed; }
+                        @Override public void onProgress(int indexedPages, int count) { }
+                        @Override public void onPagesUpdated() { }
+                        @Override public void onComplete(List<PageInfo> pages) { }
                     });
+                }
+                if (destroyed || Thread.currentThread().isInterrupted()) return false;
+                boolean needsCover = contentChanged || !CoverStore.exists(item.coverPath) ||
+                        opened.metadata().coverPage(opened.count()) != 0;
+                try (CoverStore.Candidate cover = needsCover ? CoverStore.prepare(context, opened) : null) {
+                    boolean imageFolder = opened instanceof ImageFolderDocument;
+                    var db = database.getWritableDatabase();
+                    String oldCover;
+                    boolean detached;
+                    db.beginTransaction();
+                    try {
+                        if (destroyed || Thread.currentThread().isInterrupted()) return false;
+                        ReadingProgress current = database.get(key);
+                        if (backfill != null && !samePendingCover(backfill, current)) return false;
+                        oldCover = current.coverPath;
+                        ReadingProgress imported = database.ensureImported(key, opened.title(),
+                                document.size, document.modified, sample, full, verifyPreviousContent);
+                        detached = !oldCover.equals(imported.coverPath);
+                        if (manualImport) {
+                            database.markManualSource(key);
+                            if (opened instanceof ImageFolderDocument folder) {
+                                database.reconcileImageFolder(folder);
+                            }
+                        }
+                        applySeriesMetadata(opened, sourceEntry);
+                        if (cover != null) database.setCover(key, cover.path(), LibraryDatabase.COVER_READY);
+                        if (!imageFolder) {
+                            if (buildIndex) database.replacePageIndex(key, opened.snapshotPages());
+                            database.updateArchiveState(key, opened.count(), opened.indexedPages(),
+                                    opened.isIndexComplete(), opened.documentSize(), opened.documentModified());
+                        }
+                        db.setTransactionSuccessful();
+                    } finally {
+                        db.endTransaction();
+                    }
+                    if (cover != null) cover.committedReplacing(oldCover);
+                    else if (detached) CoverStore.delete(context, oldCover);
                 }
             }
             mainHandler.post(() -> {
                 if (!destroyed) notifyChanged();
             });
-            // Imported files are hashed on this worker so a later move can be recognized.
-            // Bound the extra pass for large archives; a missing hash never guesses identity.
-            if (manualImport && !sample.isEmpty() && document.size >= 0 &&
-                    document.size <= 128L * 1024L * 1024L &&
-                    !destroyed && !Thread.currentThread().isInterrupted()) {
-                try {
-                    String full = ContentFingerprint.full(context, uri);
-                    if (sample.equals(ContentFingerprint.sample(context, uri, document.size)) &&
-                            !destroyed && !Thread.currentThread().isInterrupted()) {
-                        database.retainManualFingerprint(key, document.size,
-                                document.modified, sample, full);
-                    }
-                } catch (IOException | RuntimeException ignored) {
-                    // Import remains usable if the provider cannot be hashed.
-                }
-            }
             return true;
         } catch (IOException | RuntimeException error) {
-            if (created) {
-                String cover = database.forget(key);
-                CoverStore.delete(context, cover);
-            } else {
-                database.setCover(key, "", LibraryDatabase.COVER_FAILED);
+            if (backfill != null && !destroyed && !Thread.currentThread().isInterrupted()) {
+                var db = database.getWritableDatabase();
+                db.beginTransaction();
+                try {
+                    if (samePendingCover(backfill, database.get(key))) database.markPendingCoverFailed(key);
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
             }
             return false;
         } finally {
             libraryJobs.remove(key);
+        }
+    }
+
+    /** A queued backfill owns neither a new import nor a newer incarnation of this URI. */
+    private static boolean samePendingCover(ReadingProgress expected, ReadingProgress current) {
+        return !current.uri.isEmpty() && expected.uri.equals(current.uri) &&
+                current.coverState == LibraryDatabase.COVER_PENDING &&
+                expected.coverPath.equals(current.coverPath) && expected.addedAt == current.addedAt &&
+                expected.documentSize == current.documentSize && expected.documentModified == current.documentModified &&
+                expected.sampleSignature.equals(current.sampleSignature) &&
+                expected.contentFingerprint.equals(current.contentFingerprint);
+    }
+
+    /** Bound manual import fingerprinting on the caller's document worker. */
+    public String fingerprintImport(Uri uri, long size, String sample) {
+        if (sample.isEmpty() || size < 0 || size > MAX_MANUAL_FINGERPRINT_BYTES ||
+                destroyed || Thread.currentThread().isInterrupted()) return "";
+        try {
+            String full = ContentFingerprint.full(context, uri, MAX_MANUAL_FINGERPRINT_BYTES);
+            return sample.equals(ContentFingerprint.sample(context, uri, size)) ? full : "";
+        } catch (IOException | RuntimeException ignored) {
+            return "";
         }
     }
 

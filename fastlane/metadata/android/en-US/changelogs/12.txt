@@ -1,0 +1,1 @@
+ComicViewer is now PComics. Your library and reading progress carry over. Jump to pages with thumbnails or a page number, and read wide scans one half at a time in Single page mode. Back up positions, read status, bookmarks, and comic favorites to a local file, then review exact matches before merging. Incomplete scans and failed replacements leave saved entries intact.

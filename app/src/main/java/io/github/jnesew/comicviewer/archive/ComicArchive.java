@@ -212,7 +212,7 @@ public final class ComicArchive implements ComicDocument {
                 PageInfo targetInfo = decodePageInfo(
                         context, zipFile, names.get(target));
                 for (String name : names) {
-                    initial.add(new PageInfo(name, targetInfo.width, targetInfo.height));
+                    initial.add(new PageInfo(name, targetInfo.width, targetInfo.height, false));
                 }
                 initial.set(target, targetInfo);
                 indexed[target] = true;

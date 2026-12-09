@@ -39,7 +39,9 @@ final class PublicationMetadataTests {
         check(db.publicationMetadata("new").summary.equals("Keep across a move"), "Relink lost metadata");
         check(db.publicationMetadata("old").summary.isEmpty(), "Old key retained metadata");
         db.ensureImported("copy", "Copy", 100, 200); db.markManualSource("copy");
-        db.mergeExactDuplicate("copy", "new", "sample", "full");
+        db.setLibraryFingerprint("new", 100, "sample", "full");
+        db.mergeExactDuplicate(db.get("copy"), db.get("new"),
+                db.captureVerificationGeneration(), "sample", "full", null);
         check(db.publicationMetadata("copy").summary.equals("Keep across a move"), "Duplicate merge lost metadata");
         check(db.publicationMetadata("new").summary.isEmpty(), "Duplicate metadata was orphaned");
     }

@@ -10,6 +10,7 @@ import io.github.jnesew.comicviewer.model.OpeningZoomPolicy;
 import io.github.jnesew.comicviewer.model.ReaderDefaults;
 import io.github.jnesew.comicviewer.model.ReadingDirection;
 import io.github.jnesew.comicviewer.model.LibraryFolder;
+import io.github.jnesew.comicviewer.util.CacheKey;
 import io.github.jnesew.comicviewer.util.InputLimits;
 import io.github.jnesew.comicviewer.render.BufferingPolicy;
 import io.github.jnesew.comicviewer.render.AndroidBufferingMemory;
@@ -103,6 +104,40 @@ public final class ReaderPreferences {
 
     public void setDefaultReadingDirection(String value) {
         values.edit().putString("default_reading_direction", ReadingDirection.normalize(value)).apply();
+    }
+
+    /** Local, per-title opt-in; removing the option restores the default without a DB migration. */
+    public boolean splitWidePages(String documentKey) {
+        return !documentKey.isEmpty() && values.getBoolean(widePagePreferenceKey(documentKey), false);
+    }
+
+    public void setSplitWidePages(String documentKey, boolean enabled) {
+        if (documentKey.isEmpty()) return;
+        String key = widePagePreferenceKey(documentKey);
+        SharedPreferences.Editor editor = values.edit();
+        if (enabled) editor.putBoolean(key, true);
+        else editor.remove(key);
+        editor.apply();
+    }
+
+    /** Call after a proven canonical move or duplicate merge succeeds. */
+    public void moveSplitWidePages(String oldKey, String newKey) {
+        if (oldKey.equals(newKey) || newKey.isEmpty() || !splitWidePages(oldKey)) return;
+        values.edit().remove(widePagePreferenceKey(oldKey))
+                .putBoolean(widePagePreferenceKey(newKey), true).apply();
+    }
+
+    /** Call after Forget succeeds, even when a URI no longer has a database row. */
+    public void forgetSplitWidePages(List<String> documentKeys) {
+        SharedPreferences.Editor editor = values.edit();
+        for (String documentKey : documentKeys) {
+            if (!documentKey.isEmpty()) editor.remove(widePagePreferenceKey(documentKey));
+        }
+        editor.apply();
+    }
+
+    private static String widePagePreferenceKey(String documentKey) {
+        return "split_wide_pages_" + CacheKey.digest(documentKey);
     }
 
     public String bufferingLevel() {

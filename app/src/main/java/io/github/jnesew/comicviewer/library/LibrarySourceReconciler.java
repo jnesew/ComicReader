@@ -8,6 +8,7 @@ import android.provider.DocumentsContract;
 import io.github.jnesew.comicviewer.document.ImageFolderDocument;
 import io.github.jnesew.comicviewer.data.ContentFingerprint;
 import io.github.jnesew.comicviewer.data.LibraryDatabase;
+import io.github.jnesew.comicviewer.data.ReaderPreferences;
 import io.github.jnesew.comicviewer.document.ComicDocumentFactory;
 import io.github.jnesew.comicviewer.document.DocumentInfo;
 import io.github.jnesew.comicviewer.model.ReadingProgress;
@@ -23,10 +24,12 @@ import java.util.function.BooleanSupplier;
 final class LibrarySourceReconciler {
     private final Context context;
     private final LibraryDatabase database;
+    private final ReaderPreferences preferences;
 
-    LibrarySourceReconciler(Context context, LibraryDatabase database) {
+    LibrarySourceReconciler(Context context, LibraryDatabase database, ReaderPreferences preferences) {
         this.context = context;
         this.database = database;
+        this.preferences = preferences;
     }
 
     List<Change> prepare(List<String> retainedTrees, String affectedTree,
@@ -91,7 +94,9 @@ final class LibrarySourceReconciler {
                             replacement.lastSeen = source.lastSeen;
                             replacement.available = true;
                             for (LibraryDatabase.ScannedFile proof : copies) {
-                                if (full.equals(proof.contentFingerprint)) {
+                                if (full.equals(proof.contentFingerprint) &&
+                                        (!item.contentFingerprint.isEmpty() ||
+                                                proof.documentUri.equals(item.uri))) {
                                     change.proof = proof;
                                     break;
                                 }
@@ -113,7 +118,9 @@ final class LibrarySourceReconciler {
         if (full.isEmpty()) return false;
         if (!item.contentFingerprint.isEmpty()) return full.equals(item.contentFingerprint);
         for (LibraryDatabase.ScannedFile source : sources) {
-            if (full.equals(source.contentFingerprint)) return true;
+            // A previously linked copy cannot vouch for a now-unverified canonical source.
+            if (source.documentUri.equals(item.uri) && full.equals(source.contentFingerprint))
+                return true;
         }
         return false;
     }
@@ -176,11 +183,15 @@ final class LibrarySourceReconciler {
             if (currentReadable) {
                 database.setSourceAvailability(before.uri, true);
             } else if (!manualReplacement.isEmpty()) {
-                if (!database.reconnectManualSource(before.uri, manualReplacement, full)) {
+                if (database.reconnectManualSource(before.uri, manualReplacement, full)) {
+                    preferences.moveSplitWidePages(before.uri, manualReplacement);
+                } else {
                     database.setSourceAvailability(before.uri, false);
                 }
             } else if (replacement != null) {
-                if (!database.reconnectByFingerprint(before.uri, proof, replacement)) {
+                if (database.reconnectByFingerprint(before.uri, proof, replacement)) {
+                    preferences.moveSplitWidePages(before.uri, replacement.documentUri);
+                } else {
                     database.setSourceAvailability(before.uri, false);
                 }
             } else {

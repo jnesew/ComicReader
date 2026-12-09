@@ -1,5 +1,5 @@
 <resources>
-    <string name="bench_app_name">ComicViewer Render Bench</string>
+    <string name="bench_app_name">PComics Render Bench</string>
     <string name="bench_scrolling">Fast scroll: uncovered tiles and preparation</string>
     <string name="bench_candidate">Reader comparison: priority and bounded reuse</string>
     <string name="bench_candidate_sustained">Reader comparison: sustained sessions</string>

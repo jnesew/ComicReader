@@ -1,6 +1,6 @@
 # Third-party notices
 
-ComicViewer's APK contains no third-party runtime library. It uses Android platform APIs and the
+The PComics APK contains no third-party runtime library. It uses Android platform APIs and the
 project's own Java, resources, and artwork. The following development components are not linked
 into the APK:
 
@@ -16,7 +16,7 @@ into the APK:
 The Gradle Wrapper's Apache 2.0 license is reproduced in
 [`third_party/gradle-wrapper-LICENSE.txt`](third_party/gradle-wrapper-LICENSE.txt). JUnit and
 Hamcrest are resolved at build/test time with pinned SHA-256 checksums and are not redistributed in
-ComicViewer's source tree or APK.
+the PComics source tree or APK.
 
 The Android Gradle Plugin is AOSP build tooling; see the
 [upstream Gradle task source license](https://android.googlesource.com/platform/tools/base/+/studio-master-dev/build-system/gradle-core/src/main/java/com/android/build/gradle/internal/TaskManager.java).
@@ -29,8 +29,8 @@ the development tools themselves.
 
 ## Visual assets
 
-The launcher icon and its Android derivatives are original artwork created for ComicViewer and are
-included under the repository's MIT License.
+The launcher icon and its Android derivatives are original artwork created for ComicViewer,
+now PComics, and are included under the repository's MIT License.
 
 The README's Obtainium badge is copied from the
 [Obtainium project](https://github.com/ImranR98/Obtainium/tree/main/assets/graphics) as directed by
@@ -38,19 +38,16 @@ its [official badging guide](https://github.com/ImranR98/apps.obtainium.imranr.d
 Obtainium is distributed under the GNU General Public License version 3; the upstream license is
 reproduced in
 [`third_party/obtainium-badge-LICENSE.txt`](third_party/obtainium-badge-LICENSE.txt). The badge is
-used only in repository documentation and is not included in the ComicViewer APK.
+used only in repository documentation and is not included in the PComics APK.
 
-Promotional screenshots include:
+The current documentation and store screenshots show public-domain newspaper pages by Winsor
+McCay, Gustave Verbeek, and Richard F. Outcault. The screenshot provenance lists every page and
+its source record. [Screenshot provenance](docs/STORE-ASSETS.md)
 
-- *Pepper & Carrot — Episode 10: Summer Special*: art and scenario by David Revoy, English
-  translation by Alex Gryson, and the Hereva universe by David Revoy, licensed under
-  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/);
-- “Signal in the Rain,” an original AI-generated test sample supplied with a dedication under
-  [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); and
-- *Little Nemo in Slumberland* (1905), *Little Sammy Sneeze* (1905), and
-  *Dream of the Rarebit Fiend* (1904) by Winsor McCay, and *The Upside Downs of
-  Little Lady Lovekins and Old Man Muffaroo* (1904) by Gustave Verbeek, identified
-  as public-domain newspaper artwork in the sample source records. See
-  [screenshot provenance](docs/STORE-ASSETS.md) for exact source links and full credits.
+Earlier promotional screenshots included *Pepper & Carrot — Episode 10: Summer Special*,
+with art, scenario, and the Hereva universe by David Revoy and English translation by Alex Gryson
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). They also included “Signal in the
+Rain,” an original AI-generated test sample dedicated under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 
-These sample images appear only inside documentation screenshots and are not included in the APK.
+Comic artwork appears only in screenshots. The APK contains no sample comics.

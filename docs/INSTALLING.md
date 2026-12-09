@@ -1,6 +1,6 @@
 # Installation and updates
 
-ComicViewer supports Android 8.0 (API 26) through Android 16 (API 36).
+PComics supports Android 8.0 (API 26) through Android 16 (API 36).
 No comics are bundled; after installation, use the [user guide](USER_GUIDE.md#import-comics)
 to add your files or library folders.
 
@@ -13,7 +13,7 @@ app used to open the APK.
 
 ## Obtainium
 
-Tap the **Get ComicViewer on Obtainium** badge in the [README](../README.md#install)
+Tap the **Get PComics on Obtainium** badge in the [README](../README.md#install)
 on an Android device to add the app to Obtainium. Alternatively, add the repository
 URL manually:
 
@@ -35,13 +35,13 @@ and therefore require uninstalling the existing app first. See the
 ### Upgrading from version 1.0.0
 
 Version 1.0.0 used the retired application ID `com.localtools.comicviewer`.
-Starting with version 1.0.1, ComicViewer uses `io.github.jnesew.comicviewer`.
+Starting with version 1.0.1, the reader uses `io.github.jnesew.comicviewer`.
 Android treats these as separate apps: uninstall 1.0.0 before installing a newer
 version. App settings, reading state, and folder access from 1.0.0 do not transfer
 automatically.
 
 ## Build your own APK
 
-Follow [Building ComicViewer](BUILDING.md) for the required toolchain, build commands,
+Follow [Building PComics](BUILDING.md) for the required toolchain, build commands,
 and signing details. An unsigned APK cannot be installed directly, and a debug APK
 cannot replace a release signed with a different certificate.

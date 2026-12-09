@@ -1,7 +1,9 @@
 package io.github.jnesew.comicviewer.data;
 
+import android.content.ContentResolver;
 import android.content.Context;
 import android.net.Uri;
+import android.os.CancellationSignal;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -34,6 +36,10 @@ public final class ContentFingerprint {
     }
 
     public static String full(Context context, Uri uri) throws IOException {
+        return full(context, uri, InputLimits.MAX_DOCUMENT_BYTES);
+    }
+
+    public static String full(Context context, Uri uri, long maxBytes) throws IOException {
         MessageDigest digest = sha256();
         try (InputStream raw = context.getContentResolver().openInputStream(uri)) {
             if (raw == null) throw new IOException("The document cannot be fingerprinted.");
@@ -48,9 +54,55 @@ public final class ContentFingerprint {
                     digest.update(buffer, offset, length);
                 }
             };
-            InputLimits.copy(raw, digestSink, InputLimits.MAX_DOCUMENT_BYTES,
+            InputLimits.copy(raw, digestSink, Math.min(maxBytes, InputLimits.MAX_DOCUMENT_BYTES),
                     InputLimits.Reason.DOCUMENT_BYTES);
             return hex(digest.digest());
+        } catch (SecurityException exception) {
+            throw new IOException("The document cannot be fingerprinted.", exception);
+        }
+    }
+
+    record BackupDigest(String full, String sample) {}
+
+    /** Calculate both identity digests in one bounded, cancellable pass. */
+    static BackupDigest verifyBackupFile(ContentResolver resolver, Uri uri, long expectedBytes,
+                                        CancellationSignal cancellation) throws IOException {
+        InputLimits.validateDocumentSize(expectedBytes);
+        MessageDigest full = sha256();
+        MessageDigest sample = sha256();
+        sample.update(Long.toString(expectedBytes).getBytes(StandardCharsets.US_ASCII));
+        sample.update((byte) 0);
+        try (var descriptor = resolver.openAssetFileDescriptor(uri, "r", cancellation)) {
+            if (descriptor == null) throw new IOException("The document cannot be fingerprinted.");
+            try (InputStream raw = descriptor.createInputStream()) {
+                OutputStream digestSink = new OutputStream() {
+                    private int remaining = SAMPLE_BYTES;
+
+                    @Override public void write(int value) {
+                        cancellation.throwIfCanceled();
+                        full.update((byte) value);
+                        if (remaining > 0) {
+                            sample.update((byte) value);
+                            remaining--;
+                        }
+                    }
+
+                    @Override public void write(byte[] buffer, int offset, int length) {
+                        cancellation.throwIfCanceled();
+                        full.update(buffer, offset, length);
+                        int prefix = Math.min(remaining, length);
+                        if (prefix != 0) {
+                            sample.update(buffer, offset, prefix);
+                            remaining -= prefix;
+                        }
+                    }
+                };
+                long copied = InputLimits.copy(raw, digestSink, expectedBytes,
+                        InputLimits.Reason.DOCUMENT_BYTES);
+                cancellation.throwIfCanceled();
+                if (copied != expectedBytes) throw new IOException("The document changed.");
+                return new BackupDigest(hex(full.digest()), hex(sample.digest()));
+            }
         } catch (SecurityException exception) {
             throw new IOException("The document cannot be fingerprinted.", exception);
         }

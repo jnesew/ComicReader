@@ -1,6 +1,6 @@
 # Format and metadata support
 
-ComicViewer reads CBZ/ZIP, supported image-centric EPUB, PDF through Android's PDF renderer,
+PComics reads CBZ/ZIP, supported image-centric EPUB, PDF through Android's PDF renderer,
 and explicitly selected folders of raster pages. Import and reading instructions are in the
 [user guide](USER_GUIDE.md). Input and allocation limits are in the [security model](SECURITY_MODEL.md).
 

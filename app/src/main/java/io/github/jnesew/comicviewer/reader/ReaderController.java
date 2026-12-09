@@ -11,9 +11,11 @@ import io.github.jnesew.comicviewer.model.ReadingDirection;
 import io.github.jnesew.comicviewer.model.ReaderDefaults;
 import io.github.jnesew.comicviewer.model.ReadingProgress;
 import io.github.jnesew.comicviewer.render.ComicCanvasView;
+import io.github.jnesew.comicviewer.render.PagePreviewLoader;
 import io.github.jnesew.comicviewer.ui.dialog.ReaderOptionsDialog;
 import io.github.jnesew.comicviewer.ui.dialog.ComicDetailsDialog;
 import io.github.jnesew.comicviewer.ui.dialog.ReaderNavigationDialogs;
+import io.github.jnesew.comicviewer.ui.dialog.VisualPageJumpDialog;
 import io.github.jnesew.comicviewer.ui.ReaderScreen;
 import io.github.jnesew.comicviewer.util.SeriesNavigator;
 import java.util.List;
@@ -155,6 +157,23 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
         addLayoutChoice(menu, 2, R.string.reader_layout_spread, ComicCanvasView.SPREAD);
         addLayoutChoice(menu, 3, R.string.reader_layout_continuous, ComicCanvasView.CONTINUOUS);
         menu.getMenu().setGroupCheckable(0, true, true);
+        ComicDocument selected = session.document();
+        if (selected != null && !selected.isUnavailable() && !selected.supportsRenderedTiles() &&
+                ComicCanvasView.SINGLE.equals(session.reader.canvas.readingMode())) {
+            menu.getMenu().add(1, 5, 5, R.string.reader_split_wide_pages)
+                    .setCheckable(true)
+                    .setChecked(session.preferences.splitWidePages(selected.key()))
+                    .setOnMenuItemClickListener(item -> {
+                        if (session.document() == selected &&
+                                ComicCanvasView.SINGLE.equals(session.reader.canvas.readingMode())) {
+                            boolean enabled = !session.preferences.splitWidePages(selected.key());
+                            session.preferences.setSplitWidePages(selected.key(), enabled);
+                            session.reader.canvas.setSplitWidePages(enabled);
+                            session.reader.keepChromeAwake();
+                        }
+                        return true;
+                    });
+        }
         menu.show();
     }
 
@@ -365,20 +384,22 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
                 return;
             }
         }
-        int target = session.reader.canvas.navigationTarget(delta);
-        if (target == session.reader.canvas.page()) {
+        var canvas = session.reader.canvas;
+        int target = canvas.navigationTarget(delta);
+        if (canvas.isContinuous() ? target == canvas.page() : !canvas.canMovePaged(delta)) {
             if (delta > 0 && session.reader.canvas.isAtDocumentEnd()) {
                 markReadIfAvailable(session.document().key());
             }
             if (delta > 0 && session.reader.canvas.isAtDocumentEnd() && openAdjacentSeriesIssue(1)) return;
             if (delta < 0 && session.reader.canvas.isAtDocumentStart() && openAdjacentSeriesIssue(-1)) return;
             Toast.makeText(context,
-                    target == 0 ? R.string.reader_first_page : R.string.reader_last_page,
+                    delta < 0 ? R.string.reader_first_page : R.string.reader_last_page,
                     Toast.LENGTH_SHORT).show();
             return;
         }
         session.saves.saveNow();
-        session.reader.canvas.showPage(target, 0f);
+        if (canvas.isContinuous()) canvas.showPage(target, 0f);
+        else canvas.movePaged(delta);
     }
 
     private void setActiveReadStatus(boolean read) {
@@ -439,11 +460,47 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
         return true;
     }
 
-    private void showJumpDialog() {
-        if (session.document() == null || session.document().isUnavailable()) return;
+    @Override public void onVisualPageJump() {
         ComicDocument selected = session.document();
-        new ReaderNavigationDialogs(context).showJump(session.reader.canvas.page(), session.document().count(), page -> {
-            if (session.document() == selected) session.reader.canvas.showPage(page, 0f);
+        PagePreviewLoader previews = session.pagePreviewLoader;
+        if (!canJump(selected, previews)) return;
+        session.dismissPageNavigation();
+        session.reader.dismissPagePreview();
+        VisualPageJumpDialog dialog = new VisualPageJumpDialog(session.reader.getContext(),
+                session.reader.canvas.page(), selected.count(), session.reader.isRightToLeft(),
+                previews, () -> canJump(selected, previews),
+                page -> {
+                    if (canJump(selected, previews)) onSeek(page);
+                },
+                page -> showJumpDialog(selected, previews, page),
+                dismissed -> {
+                    if (session.visualPageJump == dismissed) session.visualPageJump = null;
+                });
+        session.visualPageJump = dialog;
+        dialog.show();
+    }
+
+    private boolean canJump(ComicDocument document, PagePreviewLoader previews) {
+        return session.readerActive && !session.destroyed && document != null
+                && !document.isUnavailable() && document.count() > 0
+                && session.document() == document && previews != null
+                && session.pagePreviewLoader == previews;
+    }
+
+    private void showJumpDialog() {
+        showJumpDialog(session.document(), session.pagePreviewLoader, session.reader.canvas.page());
+    }
+
+    private void showJumpDialog(ComicDocument selected, PagePreviewLoader previews, int initialPage) {
+        if (!canJump(selected, previews)) return;
+        session.dismissPageNavigation();
+        var dialog = new ReaderNavigationDialogs(context).showJump(initialPage, selected.count(),
+                page -> {
+                    if (canJump(selected, previews)) session.reader.canvas.showPage(page, 0f);
+                });
+        session.numericPageJump = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (session.numericPageJump == dialog) session.numericPageJump = null;
         });
     }
 

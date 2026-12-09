@@ -1,6 +1,6 @@
 # Screenshot gallery
 
-ComicViewer on Android 16, using public-domain sample comics. The expanded series
+PComics, then named ComicViewer, on Android 16 using public-domain sample comics. The expanded series
 view and folder manager show v1.6.0; the other captures remain from v1.5.0.
 Select an image to view it at full resolution. See [capture details and artwork
 credits](STORE-ASSETS.md) for sources and screenshot specifications.

@@ -14,6 +14,7 @@ public final class RenderMetrics {
     private double frameArea, frameMissing, lastMissing, missingAreaNanos;
     private double frameUncovered, lastUncovered, uncoveredAreaNanos;
     private long uncoveredFrames;
+    private long completedDraw;
     private long lastFrameTime;
     private boolean collecting;
 
@@ -39,6 +40,7 @@ public final class RenderMetrics {
         if (collecting) {
             lastMissing = frameArea == 0 ? 0 : Math.min(1, frameMissing / frameArea);
             lastUncovered = frameArea == 0 ? 0 : Math.min(lastMissing, frameUncovered / frameArea);
+            completedDraw = draws;
             if (lastUncovered > .00001) uncoveredFrames++;
         }
     }
@@ -51,6 +53,9 @@ public final class RenderMetrics {
         lastFrameTime = now;
     }
     public synchronized double missingFraction() { return lastMissing; }
+    public synchronized boolean hasExactFrameAfter(long draw) {
+        return completedDraw > draw && lastMissing < .00001;
+    }
     public synchronized double uncoveredFraction() { return lastUncovered; }
     public synchronized void decode(boolean speculative, long duration, long queued) {
         if (!collecting) return;

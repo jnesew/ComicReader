@@ -1,6 +1,6 @@
 # Security and privacy model
 
-ComicViewer is an offline document viewer. It requests no Android permission, has no production
+PComics is an offline document viewer. It requests no Android permission, has no production
 dependency, performs no network operation, and accepts content only through Android's Storage
 Access Framework grants. Comic files and document-provider metadata are nevertheless untrusted.
 
@@ -80,6 +80,33 @@ disabled. EPUB may contain the inert HTML5 doctype without an internal subset or
 Official release signing occurs outside CI. Signing credentials are never stored in this repository
 or included in issues, messages, build logs, or release assets. Public release records may include
 the non-secret signing certificate fingerprint and APK checksums.
+
+## Manual reading-state backup
+
+From the library menu, **Reading backup** exports or restores a local JSON file
+via Android's file picker. It contains verified full-file SHA-256 fingerprints, page
+bookmarks, title favorites, and reading position/status only. It never contains comic
+bytes, provider addresses, paths, display titles, or app settings. The file is not
+encrypted; keep it private if your reading history is sensitive.
+
+Export shows what it will omit before asking where to write a new, empty local file.
+The save path rejects registered comic documents (including picker/tree aliases and image
+folder pages), does not request truncation, and checks that the opened file is empty.
+An ordinary comic file
+needs a recorded full fingerprint that matches a fresh byte-for-byte hash; image
+folders and series favorites have no portable identity and are not exported. Import
+only matches already imported, freshly verified, unique files. It previews
+unmatched/ambiguous entries and out-of-range bookmarks or positions, then asks before
+merging. It keeps existing bookmarks and favorites, adds those in the backup, and
+applies a newer position or read status. Book files, library membership, grants,
+and reader settings are unchanged. Import matching never relies on a title, path,
+or prefix hash alone.
+
+Backup files are limited to 4 MiB, 2,000 titles, and 20,000 bookmarks. Each verification
+pass reads at most 256 files, 512 MiB per file, and 2 GiB in total. Libraries or providers
+that exceed these limits may leave some entries unverified. If a target or one of its
+matched files changes between review and restore, review the backup again instead of
+applying it to the old match.
 
 ## Backup caveat
 

@@ -24,13 +24,29 @@ public final class DatabaseTestRunner extends Instrumentation {
     private LibraryDatabase db;
     private int current;
     private int failed;
-    private static final int TOTAL = 92;
+    private static final int TOTAL = 118;
 
     @Override public void onCreate(Bundle arguments) { super.onCreate(arguments); start(); }
 
     @Override public void onStart() {
+        run("readingStateBackupJsonRoundTripAndValidation",
+                io.github.jnesew.comicviewer.data.backup.ReadingStateBackupJsonTests::roundTripAndMalformedInputs);
+        run("readingStateBackupJsonByteLimit",
+                io.github.jnesew.comicviewer.data.backup.ReadingStateBackupJsonTests::byteLimit);
+        run("readingStateBackupExportAndMerge", () -> ReadingStateBackupStoreTests.exportAndMerge(db));
+        run("readingStateBackupAmbiguityAndRollback", () -> ReadingStateBackupStoreTests.ambiguityAndRollback(db));
+        run("readingStateBackupFreshGrantedDocumentBytes",
+                () -> ReadingStateBackupStoreTests.freshBytesFromGrantedDocument(this, db));
+        run("readingStateBackupRejectsNewUnverifiedCandidate",
+                () -> ReadingStateBackupStoreTests.rejectsNewUnverifiedCandidate(db));
+        run("readingStateBackupProtectsExportAliases",
+                () -> ReadingStateBackupStoreTests.protectsExportAliases(this, db));
+        run("readingStateBackupImportWithoutOpening",
+                () -> ReadingStateBackupStoreTests.importWithoutOpeningAllowsPositionRestore(this, db));
         run("imageFolderManagementRescansAndRejectsStaleResults", () -> ImageFolderManagementTests.refresh(this, db));
         run("readerDetailsFollowActiveIssue", () -> io.github.jnesew.comicviewer.reader.ReaderDetailsTests.activeIssue(this, db));
+        run("cancelledAdjacentLoadRollsBackMetadata",
+                () -> io.github.jnesew.comicviewer.reader.AdjacentPublicationTests.cancelledLoad(db));
         run("publicationMetadataRoundTrip", () -> PublicationMetadataTests.roundTrip(db));
         run("publicationMetadataFollowsReconciledSource", () -> PublicationMetadataTests.reconciliation(db));
         run("schemaTwelveAddsPublicationCacheWithoutDataLoss", () -> PublicationMetadataTests.upgradeTwelve(this));
@@ -41,6 +57,8 @@ public final class DatabaseTestRunner extends Instrumentation {
         run("imageFolderDocumentsAndSavedIdentity", () -> ImageFolderTests.run(this, db));
         run("localizedActualSizeLabels", () -> ReaderGeometryTests.actualSizeLabels(this));
         run("rasterCoverFormatsAndTopCrop", () -> CoverStoreTests.rasterCovers(this));
+        run("coverRollbackPreservesBytes", () -> new LibraryFeatureTests(this, db).coverRollbackPreservesBytes());
+        run("coverBackfillDoesNotUndoForget", () -> new LibraryFeatureTests(this, db).coverBackfillDoesNotUndoForget());
         run("gifLibraryImportRetainsCover", () -> CoverStoreTests.gifImport(this, db));
         run("oversizedCoverRejectedAndCleanedUp", () -> CoverStoreTests.oversizedCover(this));
         run("zoomButtonsStartAtFitPageScale", () -> ReaderGeometryTests.zoomFromFitPage(this));
@@ -63,6 +81,7 @@ public final class DatabaseTestRunner extends Instrumentation {
         run("speculativeOomPreservesVisibleDemand", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.speculativeOomKeepsVisibleDemand(this));
         run("queuedWorkDropsObsoleteDemand", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.queuedWorkDropsObsoleteDemand(this));
         run("pressureDiscardRefillsUnchangedPlan", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.pressureDiscardCanRefillSamePlan(this));
+        run("rasterPreviewFromOnePageRead", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.rasterPreviewFromOnePageRead(this));
         run("previewTrimDisposesInflightOutput", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.previewTrimRejectsInFlightOutput(this));
         run("indexContinuesPastUnreadablePage", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.indexContinuesPastBadPage(this));
         run("indexRefreshPreservesContinuousMotion", () -> ReaderGeometryTests.indexingPreservesContinuousMotion(this));
@@ -90,6 +109,8 @@ public final class DatabaseTestRunner extends Instrumentation {
         run("staleOrUnverifiedHashNeverRelinks", this::unverifiedReconnection);
         run("speculativeCacheEnforcesSharedCeilingAndPromotion", this::speculativeCache);
         run("deviceBufferingDefaultPreservesExplicitChoices", this::bufferingPreferences);
+        run("wideScanHalfClipsTilesAndPreservesPage",
+                () -> RasterRenderingTests.splitSpreadClipsSourceTilesAndKeepsPageIdentity(this));
         run("rasterBackwardTurnRetainsDisplacedTiles",
                 () -> RasterRenderingTests.backwardTurn(this));
         run("rasterSamplingTransitionsKeepCachedCoverage",
@@ -119,6 +140,22 @@ public final class DatabaseTestRunner extends Instrumentation {
         run("sharedCopiesPreserveStateBFirst", () -> new LibraryFeatureTests(this, db).sharedCopies(true));
         run("accessLossAndReaderBusyRemoval", () -> new LibraryFeatureTests(this, db).failuresAndBusyRemoval());
         run("differentBytesAndIncompleteTraversalStaySeparate", () -> new LibraryFeatureTests(this, db).conservativeAndPartial());
+        run("partialCursorExtrasDoNotConfirmMissingComics", () -> new LibraryFeatureTests(this, db).incompleteCursorExtras());
+        run("failedReplacementsPreserveSavedState", () -> new LibraryFeatureTests(this, db).failedReplacementsPreserveSavedState());
+        run("scannedSeriesChoiceSurvivesMerge", () -> new LibraryFeatureTests(this, db).duplicateSeriesChoice(false));
+        run("standaloneChoiceSurvivesMerge", () -> new LibraryFeatureTests(this, db).duplicateSeriesChoice(true));
+        run("manualOpenDropsObsoleteFingerprint", () -> new LibraryFeatureTests(this, db).singleImportReplacesFingerprint());
+        run("manualOpenDetectsSamePrefixReplacement", () -> new LibraryFeatureTests(this, db).singleImportDetectsChangedTail());
+        run("canonicalReplacementDetachesOldCopies",
+                () -> new LibraryFeatureTests(this, db).replacementDetachesOldCopies());
+        run("scannerPreservesReadingStateWhenReplacementMatchesManual",
+                () -> new LibraryFeatureTests(this, db).replacedScannedComicDoesNotMerge());
+        run("duplicateVerificationExpiresOnUnverifiedReimport",
+                () -> new LibraryFeatureTests(this, db).unverifiedReimportInvalidatesProof());
+        run("unrelatedScanPreservesManualFingerprint", () -> new LibraryFeatureTests(this, db).unrelatedScanPreservesManualFingerprint());
+        run("manualOpenReindexesWhenFullReadFails", () -> new LibraryFeatureTests(this, db).unverifiedManualReimportReindexes(false));
+        run("manualImportReindexesOverHashBudget", () -> new LibraryFeatureTests(this, db).unverifiedManualReimportReindexes(true));
+        run("cancelledOpenCanRetrySameUri", () -> new LibraryFeatureTests(this, db).cancelledOpenCanRetrySameUri());
         run("overlappingFoldersAndCancelledScan", () -> new LibraryFeatureTests(this, db).overlapAndCancellation());
         run("independentManualCopySurvivesFolderRemoval", () -> new LibraryFeatureTests(this, db).independentManualCopy());
         run("removeSourceDuringActiveProviderTraversal", () -> new LibraryFeatureTests(this, db).removeDuringTraversal());
@@ -138,7 +175,11 @@ public final class DatabaseTestRunner extends Instrumentation {
         finish(Activity.RESULT_OK, result);
     }
 
-    private void run(String name, Runnable test) {
+    private interface TestCase {
+        void run() throws Exception;
+    }
+
+    private void run(String name, TestCase test) {
         Bundle status = new Bundle();
         status.putString("id", "InstrumentationTestRunner");
         status.putString("class", getClass().getName());
@@ -216,6 +257,7 @@ public final class DatabaseTestRunner extends Instrumentation {
         db.setComicMetadata("canonical", "My title", LibraryDatabase.SERIES_MANUAL, "Mine", "7");
         db.toggleBookmark("canonical", 1);
         seed("duplicate", 10);
+        db.setManualSeries("duplicate", "Another series", "42");
         ReadingProgress p = db.get("duplicate"); p.page = 5; p.pageCount = 10; p.lastOpened = 99;
         db.saveReadingProgress(p); db.toggleFavorite("duplicate"); db.toggleBookmark("duplicate", 4);
         db.setReadStatus("canonical", true);
@@ -224,8 +266,14 @@ public final class DatabaseTestRunner extends Instrumentation {
                 "WHERE uri='canonical'");
         db.getWritableDatabase().execSQL("UPDATE progress SET read_status_changed_at=2 " +
                 "WHERE uri='duplicate'");
-        check(db.mergeExactDuplicate("canonical", "duplicate", "sample", "full").merged);
+        db.setLibraryFingerprint("duplicate", 100, "sample", "full");
+        long generation = db.captureVerificationGeneration();
+        check(db.mergeExactDuplicate(db.get("canonical"), db.get("duplicate"),
+                generation, "sample", "full", null).merged);
+        db.close();
+        db.applyDetectedSeries("canonical", "", "", "folder", "Detected series");
         p = db.get("canonical"); equal("My title", p.title); equal("Mine", p.seriesTitle);
+        equal("7", p.seriesNumber); equal(LibraryDatabase.SERIES_MANUAL, p.seriesOverride);
         equal(5, p.page); check(p.favorite && p.manualSource && !p.read);
         equal(List.of(1, 4), db.bookmarks("canonical"));
         check(db.get("duplicate").uri.isEmpty());
@@ -327,7 +375,7 @@ public final class DatabaseTestRunner extends Instrumentation {
         LibraryDatabase.ScannedFile original = db.scannedFile("old-source");
         original.documentSize = 100; original.documentModified = 200;
         db.upsertScannedFile(original);
-        check(db.retainScannedFingerprint(original, "prefix", "entire-archive"));
+        check(db.retainScannedFingerprint(original, db.captureVerificationGeneration(), "prefix", "entire-archive"));
         original = db.scannedFile("old-source");
         db.finishFolderScan("tree", 20);
         check(!db.get("old").available);
@@ -371,7 +419,7 @@ public final class DatabaseTestRunner extends Instrumentation {
         LibraryDatabase.ScannedFile replacement = source("new", 30);
         replacement.contentFingerprint = "entire-archive";
         check(!db.reconnectByFingerprint("old", original, replacement));
-        check(db.retainScannedFingerprint(original, "prefix", "entire-archive"));
+        check(db.retainScannedFingerprint(original, db.captureVerificationGeneration(), "prefix", "entire-archive"));
         replacement.contentFingerprint = "different-content";
         check(!db.reconnectByFingerprint("old", original, replacement));
         replacement.contentFingerprint = "entire-archive";
@@ -380,7 +428,7 @@ public final class DatabaseTestRunner extends Instrumentation {
         check(!db.reconnectByFingerprint("old", original, replacement));
         check(!db.get("old").uri.isEmpty());
         db.forget("old");
-        check(!db.retainScannedFingerprint(original, "prefix", "entire-archive"));
+        check(!db.retainScannedFingerprint(original, db.captureVerificationGeneration(), "prefix", "entire-archive"));
     }
 
     private void bufferingPreferences() {

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ComicViewer</string>
+    <string name="app_name">PComics</string>
 
     <string name="appearance">Appearance</string>
     <string name="appearance_system">System default</string>
@@ -167,6 +167,7 @@
     <string name="reader_page_fit_zoom_menu">Page fit and zoom menu</string>
     <string name="reader_layout_single">Single page</string>
     <string name="reader_layout_spread">Two-page spread</string>
+    <string name="reader_split_wide_pages">Split wide pages</string>
     <string name="reader_layout_continuous">Continuous scroll</string>
     <string name="reader_choose_layout">Choose reading layout</string>
     <string name="reader_fit_width">Fit width</string>
@@ -180,6 +181,8 @@
     <string name="reader_zoom_locked_label">%1$s · 🔒</string>
     <string name="reader_zoom_locked_description">Page fit and zoom menu. Pinch and double-tap zoom are locked.</string>
     <string name="reader_open_another">Add or open comics</string>
+    <string name="reader_page_jump_open">%1$s. Jump to page</string>
+    <string name="reader_jump_enter_number">Type page number</string>
     <string name="reader_jump_to_page">Jump to page</string>
     <string name="reader_bookmarks">Bookmarks</string>
     <string name="reader_canvas_color">Canvas color</string>
@@ -197,7 +200,7 @@
     <string name="reader_remove_bookmark">Remove page bookmark</string>
     <string name="reader_bookmarked_page">Bookmarked page %1$d</string>
     <string name="reader_removed_bookmark">Removed bookmark</string>
-    <string name="reader_jump_message">Enter a page from 1 to %1$d.</string>
+    <string name="reader_jump_message">Choose a page from 1 to %1$d.</string>
     <string name="reader_page_range_error">Use 1–%1$d</string>
     <string name="reader_page_number_error">Enter a page number</string>
     <string name="reader_bookmark_page">Page %1$d</string>
@@ -206,7 +209,7 @@
     <string name="reader_opening_named">Opening %1$s…</string>
     <string name="reader_preparing_archive">Preparing archive…</string>
     <string name="reader_preparing_pdf">Preparing PDF…</string>
-    <string name="reader_reading_page_information">Indexing page %1$d / %2$d…</string>
+    <string name="reader_reading_page_information">Checking page %1$d / %2$d…</string>
     <string name="reader_ready">Ready</string>
 
     <string name="option_tap_zones">Edge tap zones change page</string>
@@ -248,8 +251,8 @@
     <string name="error_file_unreadable">The file could not be read.</string>
     <string name="error_archive_cache_create">Could not create the archive cache.</string>
     <string name="error_document_unreadable">The selected document cannot be read.</string>
-    <string name="error_document_too_large">This document exceeds ComicViewer’s safety limits.</string>
-    <string name="error_page_too_large">A page exceeds ComicViewer’s safety limits.</string>
+    <string name="error_document_too_large">This document exceeds PComics’s safety limits.</string>
+    <string name="error_page_too_large">A page exceeds PComics’s safety limits.</string>
     <string name="error_too_many_pages">This document contains too many pages.</string>
     <string name="error_archive_cache_replace">Could not replace a stale archive cache.</string>
     <string name="error_archive_cache_finish">Could not finish preparing the archive.</string>
@@ -322,8 +325,39 @@
     <string name="folder_type_library">Library folder</string>
     <string name="folder_type_image_comic">Image comic</string>
     <string name="image_comic_refreshed">Refreshed · %1$d pages</string>
-    <string name="image_comic_refresh_failed">Could not refresh this image comic. Saved pages and reading state have been kept.</string>
+    <string name="image_comic_refresh_failed">Could not refresh this comic. Your saved pages and progress are safe.</string>
     <string name="image_comic_refresh_deferred">Refresh pending until reading or import finishes</string>
     <string name="library_folders_help">Folder types</string>
     <string name="library_folders_help_message">Add folder\nScan a folder and its subfolders for comic files. Rescans find new or changed comics.\n\nImport image folder\nRead the images directly inside a folder as one comic. Rescans refresh its pages and ComicInfo metadata.</string>
+    <string name="reading_backup_title">Reading backup</string>
+    <string name="reading_backup_export">Save backup</string>
+    <string name="reading_backup_restore">Restore backup</string>
+    <string name="reading_backup_add_comics">Add comics without opening</string>
+    <string name="reading_backup_preparing">Preparing backup…</string>
+    <string name="reading_backup_writing">Saving backup…</string>
+    <string name="reading_backup_checking">Looking for matching comics…</string>
+    <string name="reading_backup_restoring">Restoring reading progress…</string>
+    <string name="reading_backup_cancelling">Cancelling…</string>
+    <string name="reading_backup_export_failed">Could not prepare the backup.</string>
+    <string name="reading_backup_write_failed">Could not save the backup. Choose a new local file.</string>
+    <string name="reading_backup_restore_failed">Could not read this file. Choose a PComics backup.</string>
+    <string name="reading_backup_apply_failed">Could not restore the backup. Nothing changed.</string>
+    <string name="reading_backup_picker_unavailable">No file picker is available.</string>
+    <string name="reading_backup_expired">Start the backup or restore again.</string>
+    <string name="reading_backup_invalid_document">This file could not be opened. Choose another file.</string>
+    <string name="reading_backup_changed">Some comics changed. Select the backup again to recheck matches.</string>
+    <string name="reading_backup_reader_busy">Finish or cancel the backup or restore first.</string>
+    <string name="reading_backup_choose_location">Choose where to save</string>
+    <string name="reading_backup_merge">Restore</string>
+    <string name="reading_backup_export_summary">Comics included: %1$d\nOther comics skipped: %2$d\nImage folders skipped: %3$d\nSeries favorites skipped: %4$d\n\nSaves your progress, read status, bookmarks, and comic favorites. Comic files are not included.</string>
+    <string name="reading_backup_export_complete">Backup saved. Comics included: %1$d.</string>
+    <string name="reading_backup_restore_summary">Comics matched: %1$d\nNo confirmed match: %2$d\nMore than one match: %3$d\nPage references skipped: %4$d\n\nKeeps your bookmarks and favorites and adds any from the backup. Newer reading progress wins. No comics are added.</string>
+    <string name="reading_backup_restore_complete">Comics matched: %1$d\nComics updated: %2$d\nReading positions updated: %3$d</string>
+
+    <string name="support_development">Support development</string>
+    <string name="support_development_message">%1$s is free and open source. If you’re outside Finland, you can support development through Liberapay.</string>
+    <string name="support_open_liberapay">Open Liberapay</string>
+    <string name="support_browser_unavailable">No browser could open the Liberapay link.</string>
+    <!-- Keep this in sync with the Liberapay entry in .github/FUNDING.yml. -->
+    <string name="support_liberapay_url" translatable="false">https://liberapay.com/jnesew/</string>
 </resources>

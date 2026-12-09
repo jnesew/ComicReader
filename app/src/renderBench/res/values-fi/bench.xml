@@ -1,5 +1,5 @@
 <resources>
-    <string name="bench_app_name">ComicViewer Render Bench</string>
+    <string name="bench_app_name">PComics Render Bench</string>
     <string name="bench_scrolling">Nopea vieritys: puuttuvat ruudut ja ennakkovalmistelu</string>
     <string name="bench_candidate">Lukijavertailu: priorisointi ja rajattu uudelleenkäyttö</string>
     <string name="bench_candidate_sustained">Lukijavertailu: pitkäkestoiset istunnot</string>

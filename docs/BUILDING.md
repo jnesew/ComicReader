@@ -46,7 +46,7 @@ a different certificate. Prefer a test device for instrumentation runs.
 
 ### Standard reader alongside an installed release
 
-Run `scripts/build-reader-test.sh` to build **ComicViewer Reader Test**, the
+Run `scripts/build-reader-test.sh` to build **PComics Reader Test**, the
 standard reader with the current branch's changes and a separate
 `<configured application ID>.readertest` identity. Its source-stamped APK is copied
 to `dist/`. It uses the local debug signing key with the release's R8 optimization

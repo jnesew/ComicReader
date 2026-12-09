@@ -1,6 +1,25 @@
 # Changelog
 
-All notable public changes to ComicViewer for Android are recorded here.
+All notable public changes to PComics for Android are recorded here.
+
+## 1.7.0 - 2026-12-09
+
+### Reading tools
+
+- Jump to a page using thumbnails or a page number.
+- Split wide scans into two reading halves in Single page mode, without changing
+  page numbers or bookmarks.
+- Back up positions, read status, bookmarks, and comic favorites to local JSON.
+  Add comics without opening them, then review exact matches before merging.
+
+### Library
+
+- ComicViewer is now PComics. Existing libraries and reading progress carry over.
+- Keep saved entries after incomplete scans or failed replacements, preserve manual
+  series choices when merging duplicates, and rebuild cached pages after unverifiable reimports.
+- Cancel pending reader work when leaving the opening screen.
+- Add an optional Liberapay link for development support from outside Finland.
+  The menu entry is hidden in the Finnish interface.
 
 ## 1.6.0 - 2026-11-16
 

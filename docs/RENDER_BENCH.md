@@ -1,8 +1,8 @@
 # Standalone rendering comparison
 
-**ComicViewer Render Bench 1.4.0** is an offline, optimized diagnostic APK with a
+**PComics Render Bench 1.4.0** is an offline, optimized diagnostic APK with a
 separate `<configured application ID>.renderbench` identity and separate app data.
-It installs alongside ComicViewer, requests no Android permissions, and needs no
+It installs alongside PComics, requests no Android permissions, and needs no
 ADB or Google services. The ordinary release/debug app does not contain its launcher,
 fixture pack or runner. The reader uses bounded, prioritized preparation under a
 shared session pixel allowance. Larger optional-cache requests remain benchmark choices
@@ -21,9 +21,9 @@ internals, delayed reclamation, and graphics-driver memory.
 ## Run on a phone
 
 Install the 1.4.0 APK over the previous benchmark. Its higher version code preserves
-existing reports; normal ComicViewer and its library remain separate. On each phone:
+existing reports; normal PComics and its library remain separate. On each phone:
 
-1. Open **ComicViewer Render Bench**. Check the displayed actual app heap and refresh
+1. Open **PComics Render Bench**. Check the displayed actual app heap and refresh
    rate. Optionally enter the OS distribution label.
 2. Select **Fast scroll: uncovered tiles and preparation**, tap **Run comparison**, and leave the app visible.
 3. When it finishes, tap **Export results ZIP** and save the report locally.

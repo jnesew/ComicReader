@@ -11,6 +11,7 @@ import android.os.SystemClock;
 
 import io.github.jnesew.comicviewer.document.ComicDocument;
 import io.github.jnesew.comicviewer.model.PageInfo;
+import io.github.jnesew.comicviewer.model.ReadingProgress;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -48,6 +49,102 @@ public final class RasterRenderingTests {
     private static final RectF SECOND = new RectF(2, DISPLAY_HEIGHT + 14, 1078, 2098);
 
     private RasterRenderingTests() { }
+
+    public static void splitSpreadClipsSourceTilesAndKeepsPageIdentity(Instrumentation instrumentation) {
+        try (RasterDocument document = new RasterDocument(1301, 1000, true)) {
+            Context context = instrumentation.getTargetContext();
+            AtomicReference<ComicCanvasView> created = new AtomicReference<>();
+            ReaderGeometryTests.onMain(instrumentation, () -> created.set(new ComicCanvasView(context)));
+            ComicCanvasView view = created.get();
+            AtomicReference<String> error = new AtomicReference<>();
+            TileRenderer renderer = new TileRenderer(context, document, () -> { }, error::set, null);
+            Bitmap output = Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888);
+            try {
+                ReadingProgress progress = new ReadingProgress();
+                progress.uri = document.key();
+                progress.zoomMode = ComicCanvasView.FIT_PAGE;
+                ReaderGeometryTests.onMain(instrumentation, () -> {
+                    view.layout(0, 0, 800, 600);
+                    view.setDocument(renderer, document.pages(), progress, true, false);
+                    check(view.isAtDocumentStart(), "First half was not the start");
+                    check(!view.isAtDocumentEnd(), "First half was prematurely the end");
+                });
+                awaitSplitPixel(instrumentation, view, output, error, Color.RED);
+                ReaderGeometryTests.onMain(instrumentation, () -> {
+                    check(view.canMovePaged(1), "Could not navigate to second half");
+                    view.movePaged(1);
+                    check(view.page() == 0 && view.pageEnd() == 0, "Split changed the physical page");
+                    check(!view.isAtDocumentStart() && view.isAtDocumentEnd(), "Wrong second half boundary");
+                    check(!view.canMovePaged(1), "Last half wrapped to another page");
+                });
+                awaitSplitPixel(instrumentation, view, output, error, Color.BLUE);
+                ReaderGeometryTests.onMain(instrumentation, () -> {
+                    view.setRightToLeft(true);
+                    view.showPage(0, 0f);
+                    check(view.isAtDocumentStart(), "Physical jump did not restore the reading-first half");
+                });
+                awaitSplitPixel(instrumentation, view, output, error, Color.BLUE);
+                ReaderGeometryTests.onMain(instrumentation, () -> {
+                    view.movePaged(1);
+                    check(view.canMovePaged(-1), "Second half had no previous step");
+                });
+                awaitSplitPixel(instrumentation, view, output, error, Color.RED);
+                ReaderGeometryTests.onMain(instrumentation, () -> {
+                    view.movePaged(-1);
+                    check(view.isAtDocumentStart(), "Reverse step did not return to first half");
+                    view.setSplitWidePages(false);
+                    check(view.isAtDocumentStart() && view.isAtDocumentEnd(),
+                            "Disabling split did not restore whole-page traversal");
+                    // A header read can fail indefinitely. Its estimate must not block either
+                    // direction or manufacture a split. This step tests navigation, not decoding.
+                    PageInfo estimated = new PageInfo("estimated.png", 1301, 1000, false);
+                    var provisional = new java.util.ArrayList<>(List.of(estimated, estimated, estimated));
+                    view.setDocument(renderer, provisional, progress, true, false);
+                    check(view.isAtDocumentStart() && view.canMovePaged(1),
+                            "Unknown first-page dimensions blocked forward navigation");
+                    view.movePaged(1);
+                    check(view.page() == 1 && view.canMovePaged(-1) && view.canMovePaged(1),
+                            "An unmeasured middle page blocked traversal");
+                    view.movePaged(-1);
+                    check(view.page() == 0, "Backward navigation from an unmeasured page failed");
+                    view.showPage(2, 0f);
+                    check(view.isAtDocumentEnd() && view.canMovePaged(-1),
+                            "Unknown final-page dimensions blocked the boundary");
+                    provisional.set(2, document.page(0));
+                    view.onPageInfoChanged();
+                    check(!view.isAtDocumentEnd() && view.canMovePaged(1),
+                            "Measured wide dimensions did not enable the second half");
+                    view.movePaged(1);
+                    check(view.page() == 2 && view.isAtDocumentEnd(),
+                            "The newly measured half changed the physical page");
+                });
+            } finally {
+                ReaderGeometryTests.onMain(instrumentation, () -> {
+                    view.clearDocument();
+                    renderer.close();
+                });
+                output.recycle();
+            }
+        }
+    }
+
+    private static void awaitSplitPixel(Instrumentation instrumentation, ComicCanvasView view,
+            Bitmap output, AtomicReference<String> error, int expected) {
+        long deadline = SystemClock.elapsedRealtime() + 10_000L;
+        do {
+            ReaderGeometryTests.onMain(instrumentation, () -> view.draw(new Canvas(output)));
+            check(error.get() == null, "Decoder error: " + error.get());
+            if (output.getPixel(400, 300) == expected) {
+                // Both points are outside the centered crop but inside the tile's projected excess.
+                check(output.getPixel(170, 300) == Color.BLACK &&
+                        output.getPixel(630, 300) == Color.BLACK,
+                        "A source tile leaked beyond the selected half");
+                return;
+            }
+            SystemClock.sleep(20L);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("Selected half did not render the expected color");
+    }
 
     public static void backwardTurn(Instrumentation instrumentation) {
         try (Fixture fixture = new Fixture(instrumentation)) {
@@ -199,15 +296,24 @@ public final class RasterRenderingTests {
 
     /** Same image stream surface as a CBZ page, without a private comic fixture. */
     private static final class RasterDocument implements ComicDocument {
-        private final List<PageInfo> pages = List.of(
-                new PageInfo("page-0.png", WIDTH, HEIGHT),
-                new PageInfo("page-1.png", WIDTH, HEIGHT));
+        private final List<PageInfo> pages;
         private final byte[] image;
 
         RasterDocument() {
-            Bitmap bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+            this(WIDTH, HEIGHT, false);
+        }
+
+        RasterDocument(int width, int height, boolean twoColors) {
+            PageInfo first = new PageInfo("page-0.png", width, height);
+            pages = twoColors ? List.of(first) : List.of(first, new PageInfo("page-1.png", width, height));
+            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             try {
-                bitmap.eraseColor(Color.WHITE);
+                if (twoColors) {
+                    bitmap.eraseColor(Color.BLUE);
+                    android.graphics.Paint paint = new android.graphics.Paint();
+                    paint.setColor(Color.RED);
+                    new Canvas(bitmap).drawRect(0, 0, width / 2, height, paint);
+                } else bitmap.eraseColor(Color.WHITE);
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes), "PNG encode failed");
                 image = bytes.toByteArray();

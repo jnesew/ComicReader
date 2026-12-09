@@ -54,6 +54,22 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
                     "COALESCE(s.favorite, 0) AS series_favorite FROM progress p " +
                     "LEFT JOIN series s ON s.id = p.series_id";
 
+    // Only accessed while holding a database write transaction. This in-memory generation
+    // invalidates I/O in flight even when a reimport leaves identical database columns.
+    private long verificationGeneration;
+
+    public long captureVerificationGeneration() {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try {
+            long generation = verificationGeneration;
+            db.setTransactionSuccessful();
+            return generation;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     public LibraryDatabase(Context context) {
         this(context, NAME);
     }
@@ -219,13 +235,41 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
 
     public ReadingProgress ensureImported(
             String uri, String title, long documentSize, long documentModified) {
-        String safeTitle = InputLimits.normalizeText(
-                title, InputLimits.MAX_TITLE_CODE_POINTS);
-        if (safeTitle.isEmpty()) safeTitle = "Comic";
+        return ensureImported(uri, title, documentSize, documentModified, "", "");
+    }
+
+    /** Accept a successfully opened document and record any evidence of replacement together. */
+    public ReadingProgress ensureImported(
+            String uri, String title, long documentSize, long documentModified,
+            String sample, String full) {
+        return ensureImported(uri, title, documentSize, documentModified, sample, full, false);
+    }
+
+    /** Explicit file imports may retain derived state only after verifying the previous content. */
+    public ReadingProgress ensureImported(
+            String uri, String title, long documentSize, long documentModified,
+            String sample, String full, boolean verifyPreviousContent) {
         SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            ReadingProgress result = ensureImported(db, uri, title, documentSize,
+                    documentModified, sample, full, verifyPreviousContent);
+            db.setTransactionSuccessful();
+            return result;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private ReadingProgress ensureImported(SQLiteDatabase db, String uri, String title,
+            long documentSize, long documentModified, String sample, String full,
+            boolean verifyPreviousContent) {
+        String safeTitle = InputLimits.normalizeText(title, InputLimits.MAX_TITLE_CODE_POINTS);
+        if (safeTitle.isEmpty()) safeTitle = "Comic";
         ReadingProgress existing = get(uri);
         long now = System.currentTimeMillis();
         if (existing.uri.isEmpty()) {
+            verificationGeneration++;
             ReadingProgress created = new ReadingProgress();
             created.uri = uri;
             created.title = safeTitle;
@@ -233,11 +277,14 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
             created.addedAt = now;
             created.documentSize = documentSize;
             created.documentModified = documentModified;
+            created.sampleSignature = sample;
+            created.contentFingerprint = full;
             save(created);
             return created;
         }
 
-        boolean changed = fingerprintChanged(existing, documentSize, documentModified);
+        boolean changed = mustRefreshImportedContent(
+                existing, documentSize, documentModified, sample, full, verifyPreviousContent);
         ContentValues update = new ContentValues();
         update.put("original_title", safeTitle);
         if (!existing.titleOverride) update.put("title", safeTitle);
@@ -245,6 +292,14 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
         update.put("document_modified", documentModified);
         update.put("available", 1);
         if (changed) {
+            if (full.isEmpty() || !full.equals(existing.contentFingerprint)) {
+                verificationGeneration++;
+                // The old equality proof no longer applies. Keep the sources registered, but
+                // make the next scan rediscover them independently before linking any duplicates.
+                db.execSQL("UPDATE scanned_files SET canonical_uri=document_uri, " +
+                                "sample_signature='', content_fingerprint='' WHERE canonical_uri=?",
+                        new Object[]{uri});
+            }
             db.delete("archive_pages", "uri=?", new String[]{uri});
             update.put("indexed_pages", 0);
             update.put("index_complete", 0);
@@ -275,6 +330,14 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
             existing.detectedSeriesNumber = "";
             existing.sampleSignature = "";
             existing.contentFingerprint = "";
+        }
+        if (!sample.isEmpty()) {
+            update.put("sample_signature", sample);
+            existing.sampleSignature = sample;
+        }
+        if (!full.isEmpty()) {
+            update.put("content_fingerprint", full);
+            existing.contentFingerprint = full;
         }
         db.update("progress", update, "uri=?", new String[]{uri});
         existing.originalTitle = safeTitle;
@@ -622,6 +685,13 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
         values.put("cover_path", path == null ? "" : path);
         values.put("cover_state", state);
         getWritableDatabase().update("progress", values, "uri=?", new String[]{uri});
+    }
+
+    public void markPendingCoverFailed(String uri) {
+        ContentValues values = new ContentValues();
+        values.put("cover_state", COVER_FAILED);
+        getWritableDatabase().update("progress", values, "uri=? AND cover_state=?",
+                new String[]{uri, Integer.toString(COVER_PENDING)});
     }
 
     public void updateTitle(String uri, String title) {
@@ -1020,16 +1090,21 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
     }
 
     /** A forgotten/replaced import cannot receive the result of an earlier hash job. */
-    public boolean retainManualFingerprint(String uri, long size, long modified,
+    public boolean retainManualFingerprint(ReadingProgress expected, long generation,
             String sample, String full) {
-        ContentValues values = new ContentValues();
-        values.put("sample_signature", sample);
-        values.put("content_fingerprint", full);
-        return getWritableDatabase().update("progress", values,
-                "uri=? AND manual_source=1 AND document_size=? AND document_modified=? " +
-                        "AND (sample_signature=? OR sample_signature='') " +
-                        "AND content_fingerprint=''",
-                new String[]{uri, Long.toString(size), Long.toString(modified), sample}) == 1;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            ReadingProgress current = get(expected.uri);
+            if (generation != verificationGeneration || !sameVerificationEntry(current, expected) ||
+                    !current.manualSource || !current.contentFingerprint.isEmpty() ||
+                    (!current.sampleSignature.isEmpty() && !current.sampleSignature.equals(sample))) return false;
+            setLibraryFingerprint(current.uri, current.documentSize, sample, full);
+            db.setTransactionSuccessful();
+            return true;
+        } finally {
+            db.endTransaction();
+        }
     }
 
     public List<ReadingProgress> manualFingerprintBackfill(int limit) {
@@ -1097,6 +1172,28 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
                 "scanned_files", null, scannedFileValues(source), SQLiteDatabase.CONFLICT_REPLACE);
     }
 
+    /** Publish freshly verified equality only if the canonical entry has not changed. */
+    public boolean linkScannedDuplicate(ScannedFile source, ReadingProgress expected,
+            long generation, boolean recordCanonicalHash) {
+        if (source.contentFingerprint.isEmpty() || !source.canonicalUri.equals(expected.uri)) {
+            return false;
+        }
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            ReadingProgress current = get(expected.uri);
+            if (generation != verificationGeneration || !sameVerificationEntry(current, expected) ||
+                    conflictsWithProof(current, source.sampleSignature, source.contentFingerprint)) return false;
+            upsertScannedFile(source);
+            if (recordCanonicalHash) setLibraryFingerprint(current.uri, source.documentSize,
+                    source.sampleSignature, source.contentFingerprint);
+            db.setTransactionSuccessful();
+            return true;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     private static ContentValues scannedFileValues(ScannedFile source) {
         ContentValues values = new ContentValues();
         values.put("source_identity", source.sourceIdentity);
@@ -1115,15 +1212,23 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
         return values;
     }
 
-    public void setScannedFingerprint(String sourceIdentity, String fingerprint) {
-        ContentValues values = new ContentValues();
-        values.put("content_fingerprint", clean(fingerprint));
-        getWritableDatabase().update(
-                "scanned_files", values, "source_identity=?", new String[]{sourceIdentity});
+    private static boolean sameVerificationEntry(ReadingProgress current, ReadingProgress expected) {
+        return !current.uri.isEmpty() && current.uri.equals(expected.uri) &&
+                current.addedAt == expected.addedAt && current.manualSource == expected.manualSource &&
+                current.documentSize == expected.documentSize &&
+                current.documentModified == expected.documentModified &&
+                current.sampleSignature.equals(expected.sampleSignature) &&
+                current.contentFingerprint.equals(expected.contentFingerprint);
+    }
+
+    private static boolean conflictsWithProof(ReadingProgress current, String sample, String full) {
+        return !current.contentFingerprint.isEmpty()
+                ? !current.contentFingerprint.equals(full)
+                : !current.sampleSignature.isEmpty() && !current.sampleSignature.equals(sample);
     }
 
     /** Publish a background hash only while the same source version still exists. */
-    public boolean retainScannedFingerprint(ScannedFile source, String sample, String full) {
+    public boolean retainScannedFingerprint(ScannedFile source, long generation, String sample, String full) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
@@ -1132,7 +1237,8 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
                     new String[]{source.sourceIdentity}, null, null, null, "1")) {
                 if (cursor.moveToFirst()) current = scannedFileFromCursor(cursor);
             }
-            if (current == null || !current.documentUri.equals(source.documentUri) ||
+            if (generation != verificationGeneration || current == null ||
+                    !current.documentUri.equals(source.documentUri) ||
                     !current.canonicalUri.equals(source.canonicalUri) ||
                     current.lastSeen != source.lastSeen ||
                     current.documentSize != source.documentSize ||
@@ -1179,6 +1285,18 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
                 "scanned_files", values, "source_identity=?", new String[]{sourceIdentity});
     }
 
+    /** The scanner saw this URI, but its saved identity conflicts with the match it just found. */
+    public void markConflictingSourceSeen(ScannedFile source, long seenAt) {
+        ContentValues values = new ContentValues();
+        values.put("last_seen", seenAt);
+        values.put("available", 1);
+        values.put("missing_confirmed", 0);
+        getWritableDatabase().update("scanned_files", values,
+                "source_identity=? AND canonical_uri=? AND document_uri=? AND last_seen=?",
+                new String[]{source.sourceIdentity, source.canonicalUri, source.documentUri,
+                        Long.toString(source.lastSeen)});
+    }
+
     /**
      * Fold a scanner-created title into an independently imported canonical title after the caller
      * has confirmed byte identity. The canonical title's explicit settings win; bookmarks and
@@ -1186,24 +1304,25 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
      * retained.
      */
     public DuplicateMergeResult mergeExactDuplicate(
-            String canonicalUri,
-            String duplicateUri,
-            String sampleSignature,
-            String contentFingerprint) {
+            ReadingProgress expectedCanonical, ReadingProgress expectedDuplicate,
+            long generation, String sampleSignature, String contentFingerprint, ScannedFile source) {
         DuplicateMergeResult result = new DuplicateMergeResult();
-        String canonicalKey = clean(canonicalUri);
-        String duplicateKey = clean(duplicateUri);
-        if (canonicalKey.isEmpty() || duplicateKey.isEmpty() ||
-                canonicalKey.equals(duplicateKey)) return result;
+        String canonicalKey = expectedCanonical.uri;
+        String duplicateKey = expectedDuplicate.uri;
+        if (contentFingerprint.isEmpty() || canonicalKey.equals(duplicateKey) ||
+                (source != null && (!source.canonicalUri.equals(canonicalKey) ||
+                        !source.contentFingerprint.equals(contentFingerprint)))) return result;
 
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
             ReadingProgress canonical = get(canonicalKey);
             ReadingProgress duplicate = get(duplicateKey);
-            if (canonical.uri.isEmpty() || duplicate.uri.isEmpty() || !canonical.manualSource) {
-                return result;
-            }
+            if (generation != verificationGeneration || !canonical.manualSource ||
+                    !sameVerificationEntry(canonical, expectedCanonical) ||
+                    !sameVerificationEntry(duplicate, expectedDuplicate) ||
+                    conflictsWithProof(canonical, sampleSignature, contentFingerprint) ||
+                    !contentFingerprint.equals(duplicate.contentFingerprint)) return result;
 
             ContentValues merged = new ContentValues();
             if (!canonical.titleOverride && duplicate.titleOverride) {
@@ -1234,6 +1353,12 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
             if (!canonical.readingModeOverride && duplicate.readingModeOverride) {
                 merged.put("reading_mode", duplicate.readingMode);
                 merged.put("reading_mode_override", 1);
+            }
+            if (canonical.seriesOverride == SERIES_AUTOMATIC &&
+                    duplicate.seriesOverride != SERIES_AUTOMATIC) {
+                merged.put("series_id", duplicate.seriesId);
+                merged.put("series_number", duplicate.seriesNumber);
+                merged.put("series_override", duplicate.seriesOverride);
             }
             merged.put("page_count", Math.max(canonical.pageCount, duplicate.pageCount));
             merged.put("favorite", canonical.favorite || duplicate.favorite ? 1 : 0);
@@ -1292,7 +1417,9 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
                     "SELECT ?,payload FROM publication_metadata WHERE uri=?", new Object[]{canonicalKey, duplicateKey});
             db.delete("publication_metadata", "uri=?", new String[]{duplicateKey});
             db.delete("progress", "uri=?", new String[]{duplicateKey});
+            if (source != null) upsertScannedFile(source);
             db.setTransactionSuccessful();
+            verificationGeneration++;
             result.merged = true;
         } finally {
             db.endTransaction();
@@ -1330,7 +1457,8 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
                         current.documentModified != oldSource.documentModified ||
                         !current.sampleSignature.equals(oldSource.sampleSignature) ||
                         !current.contentFingerprint.equals(replacement.contentFingerprint) ||
-                        (!savedHash.isEmpty() && !savedHash.equals(replacement.contentFingerprint))) {
+                        (savedHash.isEmpty() ? !current.documentUri.equals(oldUri)
+                                : !savedHash.equals(replacement.contentFingerprint))) {
                     return false;
                 }
             } else if (!savedHash.equals(replacement.contentFingerprint)) return false;
@@ -1377,7 +1505,8 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
             boolean matching = full.equals(current.contentFingerprint);
             if (!matching) {
                 try (Cursor cursor = db.rawQuery("SELECT 1 FROM scanned_files WHERE " +
-                        "canonical_uri=? AND content_fingerprint=? LIMIT 1", new String[]{oldUri, full})) {
+                        "canonical_uri=? AND document_uri=? AND content_fingerprint=? LIMIT 1",
+                        new String[]{oldUri, oldUri, full})) {
                     matching = cursor.moveToFirst();
                 }
             }
@@ -1449,9 +1578,8 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
     }
 
     public String forget(String uri) {
-        ReadingProgress current = get(uri);
-        forgetAll(Collections.singletonList(uri));
-        return current.coverPath;
+        List<String> covers = forgetAll(Collections.singletonList(uri));
+        return covers.isEmpty() ? "" : covers.get(0);
     }
 
     /** Atomically forget multiple library entries and return their cached cover paths. */
@@ -1462,16 +1590,17 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
         for (String candidate : uris) {
             String key = clean(candidate);
             if (key.isEmpty() || keys.contains(key)) continue;
-            ReadingProgress current = get(key);
-            if (current.uri.isEmpty()) continue;
             keys.add(key);
-            if (!clean(current.coverPath).isEmpty()) covers.add(current.coverPath);
         }
 
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
             for (String uri : keys) {
+                ReadingProgress current = get(uri);
+                if (current.uri.isEmpty()) continue;
+                verificationGeneration++;
+                if (!clean(current.coverPath).isEmpty()) covers.add(current.coverPath);
                 db.delete("bookmarks", "uri=?", new String[]{uri});
                 db.delete("archive_pages", "uri=?", new String[]{uri});
                 db.delete("image_folder_bookmarks", "uri=?", new String[]{uri});
@@ -1644,7 +1773,7 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
         return 0L;
     }
 
-    private static boolean migrateUri(SQLiteDatabase db, String oldUri, String newUri) {
+    private boolean migrateUri(SQLiteDatabase db, String oldUri, String newUri) {
         if (clean(oldUri).isEmpty() || clean(newUri).isEmpty() || oldUri.equals(newUri)) return false;
         try (Cursor cursor = db.rawQuery(
                 "SELECT 1 FROM progress WHERE uri=?", new String[]{newUri})) {
@@ -1666,6 +1795,7 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
         sources.put("canonical_uri", newUri);
         db.update("scanned_files", sources, "canonical_uri=?", new String[]{oldUri});
         db.update("manual_sources", sources, "canonical_uri=?", new String[]{oldUri});
+        verificationGeneration++;
         return true;
     }
 
@@ -1705,13 +1835,25 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
         return value == null ? "" : value.trim();
     }
 
-    private static boolean fingerprintChanged(
-            ReadingProgress current, long documentSize, long documentModified) {
+    public static boolean mustRefreshImportedContent(
+            ReadingProgress current, long documentSize, long documentModified,
+            String sample, String full, boolean verifyPreviousContent) {
+        return contentChanged(current, documentSize, documentModified, sample, full) ||
+                (verifyPreviousContent && (full.isEmpty() || current.contentFingerprint.isEmpty()));
+    }
+
+    public static boolean contentChanged(
+            ReadingProgress current, long documentSize, long documentModified,
+            String sample, String full) {
         boolean sizeChanged = current.documentSize >= 0L && documentSize >= 0L &&
                 current.documentSize != documentSize;
         boolean modifiedChanged = current.documentModified >= 0L && documentModified >= 0L &&
                 current.documentModified != documentModified;
-        return sizeChanged || modifiedChanged;
+        boolean sampleChanged = !sample.isEmpty() && !current.sampleSignature.isEmpty() &&
+                !sample.equals(current.sampleSignature);
+        boolean fullChanged = !full.isEmpty() && !current.contentFingerprint.isEmpty() &&
+                !full.equals(current.contentFingerprint);
+        return sizeChanged || modifiedChanged || sampleChanged || fullChanged;
     }
 
     private static long earliestPositive(long first, long second) {

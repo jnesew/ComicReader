@@ -19,6 +19,7 @@ import io.github.jnesew.comicviewer.model.PageInfo;
 import io.github.jnesew.comicviewer.model.ReadingProgress;
 import io.github.jnesew.comicviewer.util.PageLayoutEngine;
 import io.github.jnesew.comicviewer.util.SpreadPageLayout;
+import io.github.jnesew.comicviewer.util.WidePageSplit;
 import io.github.jnesew.comicviewer.util.Ui;
 import io.github.jnesew.comicviewer.util.ZoomGestureGate;
 
@@ -90,6 +91,9 @@ public final class ComicCanvasView extends View {
     private float pageRatio;
     private boolean continuous;
     private boolean spread;
+    private boolean splitWidePages;
+    private boolean secondHalf;
+    private WidePageSplit.Crop splitCrop;
     private boolean tapZones = true;
     private boolean rightToLeft;
     private String bufferingLevel = BufferingPolicy.STANDARD;
@@ -166,6 +170,14 @@ public final class ComicCanvasView extends View {
     }
 
     public void setDocument(TileRenderer renderer, List<PageInfo> pages, ReadingProgress progress) {
+        setDocument(renderer, pages, progress, false, false);
+    }
+
+    public void setDocument(TileRenderer renderer, List<PageInfo> pages, ReadingProgress progress,
+            boolean splitWidePages, boolean openAtEnd) {
+        this.splitWidePages = splitWidePages;
+        secondHalf = openAtEnd;
+        splitCrop = null;
         updatePrefetchOwners(Collections.emptySet());
         updateVisibleOwners(Collections.emptySet());
         travelDirection = 1;
@@ -204,6 +216,9 @@ public final class ComicCanvasView extends View {
     }
 
     public void clearDocument() {
+        splitWidePages = false;
+        secondHalf = false;
+        splitCrop = null;
         updatePrefetchOwners(Collections.emptySet());
         updateVisibleOwners(Collections.emptySet());
         renderer = null;
@@ -270,6 +285,24 @@ public final class ComicCanvasView extends View {
         return spreadLayout.adjacentAnchor(page, delta);
     }
 
+    private WidePageSplit.Position adjacentPagedPosition(int delta) {
+        if (!usesWidePageSplit()) return new WidePageSplit.Position(navigationTarget(delta), false);
+        return WidePageSplit.adjacent(page, secondHalf, splitCrop != null, pages.size(), delta);
+    }
+
+    public boolean canMovePaged(int delta) {
+        if (continuous || pages.isEmpty()) return false;
+        WidePageSplit.Position target = adjacentPagedPosition(delta);
+        return target.page() != page || (splitCrop != null && target.secondHalf() != secondHalf);
+    }
+
+    public void movePaged(int delta) {
+        if (!canMovePaged(delta)) return;
+        WidePageSplit.Position target = adjacentPagedPosition(delta);
+        if (delta != 0) travelDirection = Integer.signum(delta);
+        showPage(target.page(), 0f, target.secondHalf());
+    }
+
     /** Read-only benchmark observation; call on the UI thread. */
     public boolean isMotionRunning() { return !scroller.isFinished(); }
 
@@ -278,7 +311,8 @@ public final class ComicCanvasView extends View {
 
     public boolean isAtDocumentEnd() {
         if (pages.isEmpty()) return false;
-        if (!continuous) return pageEnd() >= pages.size() - 1;
+        if (!continuous) return pageEnd() >= pages.size() - 1 &&
+                (splitCrop == null || secondHalf);
         int issue = issueFor(page);
         if (issue < 0) return false;
         int end = pageMap.end(issue);
@@ -290,7 +324,8 @@ public final class ComicCanvasView extends View {
 
     public boolean isAtDocumentStart() {
         if (pages.isEmpty()) return false;
-        if (!continuous) return page == 0;
+        if (!continuous) return page == 0 &&
+                (splitCrop == null || !secondHalf);
         int issue = issueFor(page);
         return issue >= 0 && documentScroll <= continuousLayout.top(
                 pageMap.start(issue)) + 1f;
@@ -408,9 +443,26 @@ public final class ComicCanvasView extends View {
     }
 
     public void setRightToLeft(boolean enabled) {
-        if (rightToLeft != enabled && renderer != null) renderer.cancelPrefetch();
+        boolean changed = rightToLeft != enabled;
+        if (changed && renderer != null) renderer.cancelPrefetch();
         rightToLeft = enabled;
+        if (changed && splitCrop != null) configurePaged(pageRatio);
         invalidate();
+    }
+
+    public void setSplitWidePages(boolean enabled) {
+        if (splitWidePages == enabled) return;
+        splitWidePages = enabled;
+        secondHalf = false;
+        scroller.forceFinished(true);
+        if (renderer != null) renderer.cancelPrefetch();
+        if (!continuous) configurePaged(pageRatio);
+        invalidate();
+    }
+
+    private boolean usesWidePageSplit() {
+        return splitWidePages && !spread && !continuous && renderer != null &&
+                !renderer.isUnavailable() && !renderer.usesRenderedTiles();
     }
 
     public void setCanvasColor(int color) {
@@ -437,6 +489,8 @@ public final class ComicCanvasView extends View {
         float anchorRatio = pageRatio;
         continuous = CONTINUOUS.equals(normalized);
         spread = SPREAD.equals(normalized);
+        secondHalf = false;
+        splitCrop = null;
         if (spread) anchorPage = spreadLayout.anchorFor(anchorPage);
         scroller.forceFinished(true);
         if (continuous) {
@@ -457,7 +511,12 @@ public final class ComicCanvasView extends View {
     }
 
     public void showPage(int targetPage, float restoreRatio) {
+        showPage(targetPage, restoreRatio, false);
+    }
+
+    private void showPage(int targetPage, float restoreRatio, boolean secondHalf) {
         if (pages.isEmpty()) return;
+        this.secondHalf = secondHalf;
         if (targetPage != page()) travelDirection = targetPage > page() ? 1 : -1;
         if (renderer != null) renderer.cancelPrefetch();
         page = continuous
@@ -563,11 +622,26 @@ public final class ComicCanvasView extends View {
         clip.set(0f, 0f, getWidth(), getHeight());
         if (!spread || spreadLayout.endFor(page) == page) {
             PageInfo info = pages.get(page);
-            destination.set(singleX, singleY,
-                    singleX + info.width * singleScale,
+            float sourceLeft = splitCrop == null ? 0f : splitCrop.left() * singleScale;
+            destination.set(singleX - sourceLeft, singleY,
+                    singleX - sourceLeft + info.width * singleScale,
                     singleY + info.height * singleScale);
-            renderer.drawPages(canvas, Collections.singletonList(
-                    new TileRenderer.PageRequest(page, destination, clip)));
+            if (splitCrop == null) {
+                renderer.drawPages(canvas, Collections.singletonList(
+                        new TileRenderer.PageRequest(page, destination, clip)));
+            } else if (clip.intersect(singleX, singleY,
+                    singleX + splitCrop.width() * singleScale, destination.bottom)) {
+                // Source tiles and budget stay on the original image. The canvas clip hides the
+                // portion of any tile that straddles the dividing line.
+                int save = canvas.save();
+                try {
+                    canvas.clipRect(clip);
+                    renderer.drawPages(canvas, Collections.singletonList(
+                            new TileRenderer.PageRequest(page, destination, clip)));
+                } finally {
+                    canvas.restoreToCount(save);
+                }
+            }
             prefetchPaged();
             return;
         }
@@ -588,7 +662,8 @@ public final class ComicCanvasView extends View {
     }
 
     private void prefetchPaged() {
-        if (BufferingPolicy.lookaheadViewports(bufferingLevel) == 0) return;
+        // The normal lookahead projects whole pages. Don't speculate on hidden halves.
+        if (usesWidePageSplit() || BufferingPolicy.lookaheadViewports(bufferingLevel) == 0) return;
         if (renderTuning.prioritized) {
             updatePrefetchOwners(Collections.singleton(renderer));
             prefetchPagedCandidates();
@@ -900,6 +975,15 @@ public final class ComicCanvasView extends View {
     }
 
     private void configurePaged(float restoreRatio) {
+        splitCrop = null;
+        if (!pages.isEmpty() && usesWidePageSplit()) {
+            PageInfo info = pages.get(page);
+            // Estimated or unreadable dimensions are never evidence of a wide image.
+            // Read the whole physical page until known dimensions arrive.
+            if (WidePageSplit.canSplit(info)) {
+                splitCrop = WidePageSplit.crop(info.width, rightToLeft, secondHalf);
+            }
+        }
         if (pages.isEmpty() || getWidth() <= 0 || getHeight() <= 0) return;
         if (FIT_PAGE.equals(zoomMode)) {
             singleScale = Math.min(fitWidthScale(),
@@ -1025,6 +1109,7 @@ public final class ComicCanvasView extends View {
     }
 
     private float pagedSourceWidth() {
+        if (splitCrop != null) return splitCrop.width();
         if (!spread || spreadLayout.endFor(page) == page) return pages.get(page).width;
         float height = pagedSourceHeight();
         return normalizedPageWidth(spreadLayout.leftPage(page, rightToLeft), height) +

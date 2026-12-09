@@ -1,11 +1,13 @@
 <p align="center">
-  <img src="artwork/comicviewer-launcher-icon-512.png" alt="ComicViewer icon" width="128">
+  <img src="artwork/comicviewer-launcher-icon-512.png" alt="PComics icon" width="128">
 </p>
 
-# ComicViewer for Android
+# PComics for Android
 
 An offline reader for comics stored on your device, with no accounts, ads, analytics,
 or network access.
+
+PComics was previously called ComicViewer. Your library and reading progress carry over.
 
 Android 8.0–16 · English and Finnish · [MIT License](LICENSE)
 
@@ -13,6 +15,8 @@ Android 8.0–16 · English and Finnish · [MIT License](LICENSE)
 
 - CBZ, ZIP, PDF, image-based EPUB, and loose image-folder comics.
 - Single-page, two-page spread, and continuous reading, with zoom and reading-direction controls.
+  In Single page mode, enable **Split wide pages** in the layout menu to read wide images
+  one half at a time in the title’s reading direction. Page numbers and bookmarks stay the same.
 - Searchable library with multiple folders, series overviews, Continue, and favorites.
 - ComicInfo descriptions, creator credits, and publication details in the library and reader.
 - Saved reading positions, bookmarks, and read/unread tracking across series.
@@ -21,11 +25,11 @@ Android 8.0–16 · English and Finnish · [MIT License](LICENSE)
 ## Install
 
 Download the APK from the [latest GitHub release](../../releases/latest), or add
-ComicViewer to Obtainium for updates:
+PComics to Obtainium for updates:
 
 <p>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.jnesew.comicviewer%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fjnesew%2FComicReader%22%2C%22author%22%3A%22jnesew%22%2C%22name%22%3A%22ComicViewer%22%7D">
-    <img src="artwork/badge-obtainium.png" alt="Get ComicViewer on Obtainium" width="200">
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.jnesew.comicviewer%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fjnesew%2FComicReader%22%2C%22author%22%3A%22jnesew%22%2C%22name%22%3A%22PComics%22%7D">
+    <img src="artwork/badge-obtainium.png" alt="Get PComics on Obtainium" width="200">
   </a>
 </p>
 
@@ -68,6 +72,6 @@ Build-time and test-only components are listed in [third-party notices](THIRD_PA
 
 ## Privacy and security
 
-ComicViewer requests no Android permissions. Files stay on your device and are
+PComics requests no Android permissions. Files stay on your device and are
 opened through Android's system file picker. See the [privacy policy](PRIVACY.md),
 [security model](docs/SECURITY_MODEL.md), or [report a vulnerability](SECURITY.md).

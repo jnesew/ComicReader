@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- UI language only. Payment eligibility is enforced outside the app. -->
+    <bool name="show_support_development">true</bool>
+</resources>

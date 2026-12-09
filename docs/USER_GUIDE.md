@@ -1,9 +1,9 @@
-# ComicViewer user guide
+# PComics user guide
 
 ## Import comics
 
 Use the **Add comics** plus icon in the library toolbar to select one or more CBZ, ZIP, supported EPUB, or PDF files through Android's
-system document picker. ComicViewer remembers Android's document grant so a title can normally be
+system document picker. PComics remembers Android's document grant so a title can normally be
 reopened without selecting it again.
 
 To read loose images as one comic, choose **Folder icon → Import image folder** and select
@@ -22,14 +22,14 @@ See the [folder manager example](SCREENSHOTS.md#library-management) for the two 
 Reopening an image-folder comic also refreshes its pages. Saved position and bookmarks follow Android's
 image document identities when pages are inserted or reordered. Bookmarks for absent images stay
 hidden until those same identities return. A provider that changes an image's identity on rename
-makes it a new page; ComicViewer does not guess equivalence from its filename. Source images are
+makes it a new page; PComics does not guess equivalence from its filename. Source images are
 never changed or copied into a permanent imported archive.
 
 The folder icon opens **Library folders**, with **Add folder** and **Import image folder** actions
 side by side. The **?** button beside the heading explains both actions and how their rescans differ.
 Folder rows show the type and location; scan status appears only while scanning or after a failure
 or incomplete scan. **Add folder** selects folders to scan for comic files through Android's picker;
-ComicViewer scans them recursively on launch or return to the library, skips unchanged files, and
+PComics scans them recursively on launch or return to the library, skips unchanged files, and
 reconciles verified exact copies with earlier imports. The manager shows each folder's location and
 scan status, with actions to rescan or remove a folder. It never requests access to all
 device storage. An existing saved folder is retained automatically when upgrading.
@@ -42,7 +42,7 @@ permanently removes their progress, bookmarks, favorites, and edits.
 
 Removing a **Library folder** stops scanning it and releases its access after the reader has finished using it.
 It never changes source files or erases reading history. If a verified identical copy remains in
-another selected folder, ComicViewer uses it with the same progress, bookmarks, favorites, and edits.
+another selected folder, PComics uses it with the same progress, bookmarks, favorites, and edits.
 An independently accessible manual import can also keep a comic readable. Otherwise the entry stays
 in the library as unavailable until its source is reconnected.
 
@@ -64,7 +64,7 @@ Series view groups titles conservatively using supported embedded metadata or fo
 Standalone titles remain separate. **Edit comic** changes the displayed comic title, chooses an
 existing or new series and issue number, restores automatic grouping, or explicitly keeps the
 comic standalone. **Use original title** restores the detected title. These edits change only
-ComicViewer metadata and never rename or modify the comic file.
+PComics metadata and never rename or modify the comic file.
 
 While reading, the **information** button beside bookmark and favorite opens the current issue’s
 publication details, with creator credits first and its description below. During continuous series
@@ -109,16 +109,16 @@ the library percentage and the page counter.
 Series cards show issue totals and unread counts, or **Caught up**. Individual issue numbers,
 when supplied by structured metadata, appear as small badges over the bottom of the cover.
 Missing issue numbers do not leave a blank line beneath the title. Dates embedded in filenames
-or titles remain part of the title; ComicViewer does not guess publication dates from them.
+or titles remain part of the title; PComics does not guess publication dates from them.
 
 Tap the options button on a cover, or long-press a title or series, to open its action menu.
 Choose **Forget** in that menu to remove the entry. Forgetting deletes
-ComicViewer's local reading state and caches but never the original comic files. Tapping an
+PComics's local reading state and caches but never the original comic files. Tapping an
 unavailable title also offers the same choice while retaining the option to reconnect or rescan
 its source folder instead.
 
 Rescanning an accessible folder can automatically reconnect an issue whose file moved or whose
-old location became unavailable. ComicViewer compares the full file contents with an identity it
+old location became unavailable. PComics compares the full file contents with an identity it
 saved while the old file was readable; it retains reading progress, read status, bookmarks and
 your edits. A matching filename or cover alone is never enough. Recent imports up to 128 MiB are
 fingerprinted in the background, and older accessible imports are gradually covered on subsequent
@@ -128,7 +128,7 @@ that an issue was deleted.
 
 After a complete folder scan proves that files are no longer present, **Review unavailable
 comics** appears in the library menu. It allows selecting and forgetting those stale entries in
-one operation. ComicViewer excludes titles made unavailable merely because folder access was
+one operation. PComics excludes titles made unavailable merely because folder access was
 stopped, revoked, or could not be verified by a complete scan.
 
 Use **Library menu → Appearance** to choose **System default**, **Light**, or **Dark**.
@@ -142,6 +142,10 @@ pages alone, pairs subsequent portrait pages, and reverses their visible sides f
 **Continuous** mode stacks pages vertically and decodes only visible and nearby regions. Fit width
 is intended for tall strips: width is constrained while the page retains its full scrollable
 height.
+
+In Single page mode, enable **Split wide pages** in the layout menu to read wide scanned
+images one half at a time, in the title's reading direction. The choice is saved for that
+comic. Both halves share the same page number and bookmark; PDFs are not split.
 
 Continuous mode fits each page to the available width independently, preserving its aspect ratio.
 Different source widths therefore remain fully visible at Fit width, although a narrow page can
@@ -203,6 +207,10 @@ its last page or previewing it does not mark it read.
 | Bottom reading-layout control | Choose single-page, two-page spread, or continuous mode |
 | Fit/zoom control | Select fit or zoom and lock or unlock touch zoom |
 | Page slider | Preview pages while dragging and open on release |
+| Page counter | Browse nearby thumbnails without leaving the current page |
+
+Tap the page counter to open the visual page picker. Use the slider or tap a thumbnail, then
+tap **Go** to open that page. **Type page number** opens the number field. Tap **Go** there to jump.
 
 The reader toolbar has a ribbon icon for the current page's bookmark and a separate star for the
 current comic's favorite state. They toggle independently and follow the active issue during series
@@ -216,6 +224,24 @@ Single-page and spread layouts turn pages; continuous mode scrolls 90% of the re
 press, leaving overlap for following text and panels. At the current content boundary, navigation
 can continue into an adjacent series issue. Holding a volume key does not repeat navigation or
 change the system volume while this option is active in the reader.
+
+
+## Back up reading state
+
+From the library menu, choose **Reading backup → Save backup**. The backup saves reading
+positions, read status, bookmarks, and comic favorites, not the comics themselves.
+
+On the receiving device, use **Reading backup → Add comics without opening** to add the same
+files. The regular **Add comics** button opens a single selected file right away, which can record
+a newer reading position and keep the backup from restoring the old one.
+
+Once the comics are in your library, choose **Restore backup**, select the backup file, review
+the matches, and tap **Restore**. PComics matches exact file contents, not filenames. It keeps
+your bookmarks and favorites, adds those from the backup, and prefers newer reading progress
+and read status.
+
+Image folders, series favorites, and comics that cannot be verified are skipped. Restore
+does not add comics or change the source files.
 
 
 ## Formats and limitations

@@ -104,7 +104,7 @@ to its cards. Comics are not bundled in the APK or added to the source repositor
 ## Listing layout
 
 Localized listing text, icons, screenshots, and version-code changelogs live under
-`fastlane/metadata/android/<locale>/`. Version 1.6.0 uses `changelogs/10.txt`;
-code 9 belongs to v1.5.0, code 8 to v1.4.1, code 7 to v1.4.0, code 6 to v1.3.1,
+`fastlane/metadata/android/<locale>/`. Version 1.7.0 uses `changelogs/12.txt`;
+code 10 belongs to v1.6.0, code 9 belongs to v1.5.0, code 8 to v1.4.1, code 7 to v1.4.0, code 6 to v1.3.1,
 code 5 to v1.3.0, and code 4 to v1.2.0. Screenshot 4 is refreshed and screenshot 8 is
 added for v1.6.0. The additional title-display comparisons live in the documentation gallery.

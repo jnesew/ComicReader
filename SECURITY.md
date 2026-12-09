@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are provided for the newest public ComicViewer release.
+Security fixes are provided for the newest public PComics release.
 
 | Version | Supported |
 |---|---|
@@ -17,7 +17,7 @@ unfixed vulnerability in a public issue, discussion, pull request, or social-med
 
 Include, where possible:
 
-- the affected ComicViewer version and Android version;
+- the affected PComics version and Android version;
 - the comic format and a minimal reproduction that contains no private content;
 - the impact and steps needed to reproduce it;
 - whether the issue is already public or being actively exploited.

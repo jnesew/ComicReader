@@ -23,19 +23,38 @@ public final class CoverStore {
     private CoverStore() {
     }
 
-    public static String ensureCover(Context context, ComicDocument archive) throws IOException {
+    /** A complete private thumbnail. Until committed it is owned only by the generating task. */
+    public static final class Candidate implements AutoCloseable {
+        private final Context context;
+        private final String path;
+        private boolean committed;
+        private Candidate(Context context, String path) { this.context = context; this.path = path; }
+        public String path() { return path; }
+
+        /** Call only after SQLite has successfully committed the new path. */
+        public void committedReplacing(String oldPath) {
+            committed = true;
+            if (!path.equals(oldPath)) delete(context, oldPath);
+        }
+        @Override public void close() {
+            if (!committed) delete(context, path);
+        }
+    }
+
+    public static Candidate prepare(Context context, ComicDocument archive) throws IOException {
         File directory = directory(context);
-        if (!directory.exists() && !directory.mkdirs()) {
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
             throw new IOException("Could not create the cover cache.");
         }
-        File destination = new File(directory, CacheKey.digest(archive.key()) + ".jpg");
 
         File sourceDirectory = new File(context.getCacheDir(), "cover_sources");
-        if (!sourceDirectory.exists() && !sourceDirectory.mkdirs()) {
+        if (!sourceDirectory.isDirectory() && !sourceDirectory.mkdirs() && !sourceDirectory.isDirectory()) {
             throw new IOException("Could not prepare a cover.");
         }
-        File source = new File(sourceDirectory, CacheKey.digest(archive.key()) + ".image");
-        File partial = new File(directory, destination.getName() + ".partial");
+        String prefix = CacheKey.digest(archive.key()) + "-";
+        File source = null;
+        File outputFile = null;
+        boolean complete = false;
         Bitmap decoded = null;
         Bitmap scaled = null;
         BitmapRegionDecoder regionDecoder = null;
@@ -43,6 +62,7 @@ public final class CoverStore {
             if (archive.supportsRenderedTiles()) {
                 decoded = archive.renderCover(MAX_WIDTH, MAX_HEIGHT);
             } else {
+                source = File.createTempFile(prefix, ".image", sourceDirectory);
                 archive.extractCover(source);
                 BitmapFactory.Options bounds = new BitmapFactory.Options();
                 bounds.inJustDecodeBounds = true;
@@ -78,23 +98,21 @@ public final class CoverStore {
                 scaled = decoded;
             }
 
+            // Never replace a path already referenced by a library row.
+            outputFile = File.createTempFile(prefix, ".jpg", directory);
             try (BufferedOutputStream output = new BufferedOutputStream(
-                    new FileOutputStream(partial), 64 * 1024)) {
+                    new FileOutputStream(outputFile), 64 * 1024)) {
                 if (!scaled.compress(Bitmap.CompressFormat.JPEG, 86, output)) {
                     throw new IOException("Could not encode the cover.");
                 }
             }
-            if (destination.exists() && !destination.delete()) {
-                throw new IOException("Could not replace the cached cover.");
-            }
-            if (!partial.renameTo(destination)) {
-                throw new IOException("Could not finish caching the cover.");
-            }
-            return destination.getAbsolutePath();
+            Candidate candidate = new Candidate(context, outputFile.getAbsolutePath());
+            complete = true;
+            return candidate;
         } finally {
             if (regionDecoder != null && !regionDecoder.isRecycled()) regionDecoder.recycle();
-            source.delete();
-            if (partial.exists()) partial.delete();
+            if (source != null) source.delete();
+            if (!complete && outputFile != null) outputFile.delete();
             if (scaled != null && scaled != decoded && !scaled.isRecycled()) scaled.recycle();
             if (decoded != null && !decoded.isRecycled()) decoded.recycle();
         }
@@ -136,7 +154,7 @@ public final class CoverStore {
             int cropHeight = Math.max(1, Math.min(full.getHeight(),
                     (int) ((region.height() * (long) full.getHeight() + height - 1L) / height)));
             Bitmap cover = Bitmap.createBitmap(full, 0, 0, full.getWidth(), cropHeight);
-            if (cover == full) full = null; // Transfer ownership to ensureCover.
+            if (cover == full) full = null; // Transfer ownership to the caller.
             return cover;
         } finally {
             if (full != null && !full.isRecycled()) full.recycle();

@@ -3,6 +3,7 @@ package io.github.jnesew.comicviewer;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ComponentCallbacks2;
 import android.content.Intent;
@@ -32,6 +33,7 @@ import android.widget.Toast;
 import io.github.jnesew.comicviewer.data.CoverStore;
 import io.github.jnesew.comicviewer.data.LibraryDatabase;
 import io.github.jnesew.comicviewer.data.ReaderPreferences;
+import io.github.jnesew.comicviewer.data.ReadingStateBackupStore;
 import io.github.jnesew.comicviewer.model.ReadingProgress;
 import io.github.jnesew.comicviewer.model.SeriesGroup;
 import io.github.jnesew.comicviewer.model.LibraryFolder;
@@ -42,6 +44,7 @@ import io.github.jnesew.comicviewer.library.FolderScanCoordinator;
 import io.github.jnesew.comicviewer.ui.dialog.ComicEditorDialog;
 import io.github.jnesew.comicviewer.ui.dialog.AppearanceDialog;
 import io.github.jnesew.comicviewer.ui.dialog.LibraryFoldersDialog;
+import io.github.jnesew.comicviewer.ui.dialog.ReadingBackupController;
 import io.github.jnesew.comicviewer.ui.ReaderScreen;
 import io.github.jnesew.comicviewer.reader.ReaderSession;
 import io.github.jnesew.comicviewer.reader.ReaderController;
@@ -57,6 +60,7 @@ public final class MainActivity extends Activity implements
         HomeView.Listener {
 
     private static final int REQUEST_IMPORT_COMICS = 4101;
+    private static final int REQUEST_IMPORT_WITHOUT_OPENING = 4106;
     private static final int REQUEST_LIBRARY_FOLDER = 4102;
     private static final int REQUEST_IMAGE_FOLDER = 4103;
 
@@ -71,6 +75,7 @@ public final class MainActivity extends Activity implements
     private ReaderScreen reader;
     private ReaderSession session;
     private ReaderController readerController;
+    private ReadingBackupController readingBackup;
     private View loadingOverlay;
     private TextView loadingLabel;
 
@@ -132,6 +137,9 @@ public final class MainActivity extends Activity implements
             @Override public void onLoadingFinished() { if (!destroyed) hideLoading(); }
             @Override public void onError(String title, String message) { if (!destroyed) showError(title, message); }
         });
+        readingBackup = new ReadingBackupController(this, new ReadingStateBackupStore(this, database),
+                session::isBusy, () -> home.refresh(),
+                () -> pickComics(REQUEST_IMPORT_WITHOUT_OPENING));
         readerController = new ReaderController(session, new ReaderController.Host() {
             @Override public void onHome() { MainActivity.this.onHome(); }
             @Override public void onComicEditRequested(ReadingProgress item) { showComicEditor(item); }
@@ -175,6 +183,10 @@ public final class MainActivity extends Activity implements
         super.onNewIntent(intent);
         setIntent(intent);
         if (intent.getData() != null && Intent.ACTION_VIEW.equals(intent.getAction())) {
+            if (readingBackup.busy()) {
+                Toast.makeText(this, R.string.reading_backup_reader_busy, Toast.LENGTH_LONG).show();
+                return;
+            }
             persistReadAccess(intent.getData(), intent.getFlags());
             session.openComic(intent.getData(), true);
         }
@@ -183,6 +195,7 @@ public final class MainActivity extends Activity implements
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (readingBackup.onDocumentResult(requestCode, resultCode, data)) return;
         if (requestCode == REQUEST_IMAGE_FOLDER) {
             boolean reopenFolders = reopenFoldersAfterPicker;
             reopenFoldersAfterPicker = false;
@@ -210,7 +223,8 @@ public final class MainActivity extends Activity implements
             }
             return;
         }
-        if (requestCode != REQUEST_IMPORT_COMICS || resultCode != RESULT_OK || data == null) return;
+        if ((requestCode != REQUEST_IMPORT_COMICS && requestCode != REQUEST_IMPORT_WITHOUT_OPENING)
+                || resultCode != RESULT_OK || data == null) return;
         LinkedHashSet<Uri> selected = new LinkedHashSet<>();
         ClipData clip = data.getClipData();
         if (clip != null) {
@@ -223,8 +237,11 @@ public final class MainActivity extends Activity implements
         if (selected.isEmpty()) return;
         ArrayList<Uri> uris = new ArrayList<>(selected);
         for (Uri uri : uris) persistReadAccess(uri, data.getFlags());
-        if (uris.size() == 1) session.openComic(uris.get(0), true);
-        else imports.importComics(uris);
+        if (requestCode == REQUEST_IMPORT_COMICS && uris.size() == 1) {
+            session.openComic(uris.get(0), true);
+        } else {
+            imports.importComics(uris);
+        }
     }
 
     @Override
@@ -280,6 +297,7 @@ public final class MainActivity extends Activity implements
     protected void onDestroy() {
         destroyed = true;
         if (foldersDialog != null) foldersDialog.dismiss();
+        readingBackup.close();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 platformBackCallback != null) {
             Api33Back.unregister(this, platformBackCallback);
@@ -297,6 +315,7 @@ public final class MainActivity extends Activity implements
                     session.awaitStopped();
                     imports.awaitStopped();
                     scans.awaitStopped();
+                    readingBackup.awaitStopped();
                     break;
                 } catch (InterruptedException ignored) { interrupted = true; }
             }
@@ -362,6 +381,10 @@ public final class MainActivity extends Activity implements
 
     @Override
     public void onOpenRequested() {
+        pickComics(REQUEST_IMPORT_COMICS);
+    }
+
+    private void pickComics(int request) {
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         picker.addCategory(Intent.CATEGORY_OPENABLE);
         picker.setType("*/*");
@@ -372,7 +395,11 @@ public final class MainActivity extends Activity implements
         });
         picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        startActivityForResult(picker, REQUEST_IMPORT_COMICS);
+        try {
+            startActivityForResult(picker, request);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(this, R.string.reading_backup_picker_unavailable, Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
@@ -491,7 +518,35 @@ public final class MainActivity extends Activity implements
             readerController.showReaderOptions();
             return true;
         });
+        menu.getMenu().add(R.string.reading_backup_title).setOnMenuItemClickListener(item -> {
+            readingBackup.showOptions();
+            return true;
+        });
+        if (getResources().getBoolean(R.bool.show_support_development)) {
+            menu.getMenu().add(R.string.support_development).setOnMenuItemClickListener(item -> {
+                showSupportDevelopment();
+                return true;
+            });
+        }
         menu.show();
+    }
+
+    private void showSupportDevelopment() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.support_development)
+                .setMessage(getString(R.string.support_development_message, getString(R.string.app_name)))
+                .setNegativeButton(R.string.close, null)
+                .setPositiveButton(R.string.support_open_liberapay, (dialog, button) -> {
+                    Intent link = new Intent(Intent.ACTION_VIEW,
+                            Uri.parse(getString(R.string.support_liberapay_url)));
+                    link.addCategory(Intent.CATEGORY_BROWSABLE);
+                    try {
+                        startActivity(link);
+                    } catch (ActivityNotFoundException | SecurityException unavailable) {
+                        Toast.makeText(this, R.string.support_browser_unavailable, Toast.LENGTH_LONG).show();
+                    }
+                })
+                .show();
     }
 
     private void showConfirmedMissingReview() {
@@ -555,7 +610,9 @@ public final class MainActivity extends Activity implements
             if (entry != null && !entry.uri.trim().isEmpty()) uris.add(entry.uri);
         }
         for (String uri : uris) scans.cancelImageFolder(uri);
-        for (String cover : database.forgetAll(uris)) CoverStore.delete(this, cover);
+        List<String> covers = database.forgetAll(uris);
+        preferences.forgetSplitWidePages(uris);
+        for (String cover : covers) CoverStore.delete(this, cover);
         for (String uri : uris) {
             try {
                 releaseReadAccess(Uri.parse(uri));

@@ -1,1 +1,1 @@
-Lue CBZ-, PDF- ja kuvapohjaisia EPUB-sarjakuvia ilman verkkoyhteyttä
+Lue CBZ-, PDF- ja kuva-EPUB-sarjakuvia sekä kuvakansioita offline-tilassa

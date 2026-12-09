@@ -27,6 +27,7 @@ public final class ReaderScreen extends FrameLayout {
         void onPrevious();
         void onNext();
         void onSeek(int page);
+        void onVisualPageJump();
         void onPagePreviewRequested(int page);
         void onPagePreviewCancelled();
         void onBookmark();
@@ -137,7 +138,14 @@ public final class ReaderScreen extends FrameLayout {
         LinearLayout status = new LinearLayout(context);
         status.setGravity(Gravity.CENTER_VERTICAL);
         pageLabel = Ui.text(context, context.getString(R.string.reader_page_label, 1, 1), 13, Ui.text(getContext()));
-        status.addView(pageLabel, new LinearLayout.LayoutParams(0, Ui.dp(context, 30), 1f));
+        pageLabel.setOnClickListener(view -> {
+            keepChromeAwake();
+            listener.onVisualPageJump();
+        });
+        pageLabel.setFocusable(true);
+        pageLabel.setTooltipText(context.getString(R.string.reader_jump_to_page));
+        setPageLabel(pageLabel.getText());
+        status.addView(pageLabel, new LinearLayout.LayoutParams(0, Ui.dp(context, 48), 1f));
         retry = Ui.text(context, context.getString(R.string.reader_retry), 14, Ui.accent(getContext()));
         retry.setPadding(Ui.dp(context, 8), 0, Ui.dp(context, 8), 0);
         retry.setMinHeight(Ui.dp(context, 48));
@@ -168,7 +176,7 @@ public final class ReaderScreen extends FrameLayout {
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser) {
                     selectedSeekPage = progress;
-                    pageLabel.setText(getResources().getString(
+                    setPageLabel(getResources().getString(
                             R.string.reader_page_label, progress + 1, pageCount));
                     requestPagePreview(progress);
                 }
@@ -294,13 +302,19 @@ public final class ReaderScreen extends FrameLayout {
         title.setText(value);
     }
 
+    private void setPageLabel(CharSequence text) {
+        pageLabel.setText(text);
+        pageLabel.setContentDescription(unavailable ? null
+                : getResources().getString(R.string.reader_page_jump_open, text));
+    }
+
     public void updatePosition(int page, int pageEnd, int count) {
         if (unavailable) {
-            pageLabel.setText(R.string.comic_status_unavailable);
+            setPageLabel(getResources().getText(R.string.comic_status_unavailable));
             return;
         }
         pageCount = Math.max(1, count);
-        pageLabel.setText(pageEnd > page
+        setPageLabel(pageEnd > page
                 ? getResources().getString(
                         R.string.reader_page_range_label, page + 1, pageEnd + 1, pageCount)
                 : getResources().getString(R.string.reader_page_label, page + 1, pageCount));
@@ -376,11 +390,17 @@ public final class ReaderScreen extends FrameLayout {
         seekBar.setEnabled(!value);
         seekBar.setAlpha(value ? 0.35f : 1f);
         retry.setVisibility(value ? VISIBLE : GONE);
+        pageLabel.setEnabled(!value);
+        pageLabel.setClickable(!value);
+        pageLabel.setFocusable(!value);
+        pageLabel.setTooltipText(value ? null : getResources().getText(R.string.reader_jump_to_page));
         if (value) {
             dismissPagePreview();
-            pageLabel.setText(R.string.comic_status_unavailable);
+            setPageLabel(getResources().getText(R.string.comic_status_unavailable));
         }
     }
+
+    public boolean isRightToLeft() { return rightToLeft; }
 
     public void setRightToLeft(boolean value) {
         rightToLeft = value;

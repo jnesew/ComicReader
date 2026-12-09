@@ -80,7 +80,7 @@ public final class FolderScanCoordinator implements AutoCloseable {
         this.readerBusy = readerBusy;
         this.listener = listener;
         this.configuredTrees = new HashSet<>(preferences.libraryFolderUris());
-        this.reconciler = new LibrarySourceReconciler(this.context, database);
+        this.reconciler = new LibrarySourceReconciler(this.context, database, preferences);
     }
 
     public boolean isRunning() { return !jobs.isEmpty() || !imageJobs.isEmpty() || reconciliationQueued.get(); }
@@ -439,6 +439,7 @@ public final class FolderScanCoordinator implements AutoCloseable {
             FingerprintBudget fingerprintBudget) {
         if (destroyed || Thread.currentThread().isInterrupted()) return;
         if (!scanStillConfigured(entry, scanGeneration)) return;
+        long verificationGeneration = database.captureVerificationGeneration();
         String identity = entry.sourceIdentity();
         LibraryDatabase.ScannedFile existing = database.scannedFile(identity);
         String documentUri = entry.uri.toString();
@@ -449,7 +450,8 @@ public final class FolderScanCoordinator implements AutoCloseable {
 
         FingerprintProbe probe = new FingerprintProbe();
         if (existing != null) probe.sample = existing.sampleSignature;
-        boolean newSource = existing == null;
+        // Detached copies have a scan record but no library entry of their own yet.
+        boolean newSource = existingProgress.uri.isEmpty();
         boolean scannerOwnsCanonical = existing != null &&
                 existing.canonicalUri.equals(existing.documentUri);
         boolean safeToMerge = !readerBusy.getAsBoolean();
@@ -459,29 +461,43 @@ public final class FolderScanCoordinator implements AutoCloseable {
                     entry, documentUri, probe);
             if (manualMatch != null && scanStillConfigured(entry, scanGeneration)) {
                 LibraryDatabase.DuplicateMergeResult merge = null;
-                if (!newSource) {
+                if (!newSource && (conflictsWithProbe(existingProgress.sampleSignature,
+                        existingProgress.contentFingerprint, probe) ||
+                        conflictsWithProbe(existing.sampleSignature, existing.contentFingerprint, probe))) {
+                    // The newly read bytes match a different title, not the reading history
+                    // attached to this source. Record its presence without rewriting its proof.
+                    database.markConflictingSourceSeen(existing, scanStarted);
+                    counts.skipped++;
+                    return;
+                }
+                if (!newSource && !existingProgress.contentFingerprint.isEmpty()) {
                     String manualKey = manualMatch.uri;
                     java.util.concurrent.atomic.AtomicReference<LibraryDatabase.DuplicateMergeResult> published =
                             new java.util.concurrent.atomic.AtomicReference<>();
                     boolean merged = publishWhenIdle(entry, scanGeneration, () -> {
                         if (imports.isProcessing(manualKey) || imports.isProcessing(existing.canonicalUri)) return false;
-                        published.set(database.mergeExactDuplicate(manualKey, existing.canonicalUri,
-                                probe.sample, probe.fullFingerprint));
+                        published.set(database.mergeExactDuplicate(manualMatch, existingProgress,
+                                verificationGeneration, probe.sample, probe.fullFingerprint,
+                                scannedFile(entry, manualKey, probe.sample, probe.fullFingerprint, scanStarted)));
                         if (!published.get().merged) return false;
-                        database.upsertScannedFile(scannedFile(entry, manualKey, probe.sample,
-                                probe.fullFingerprint, scanStarted));
+                        preferences.moveSplitWidePages(existing.canonicalUri, manualKey);
                         return true;
                     });
                     merge = published.get();
-                    if (!merged) { counts.skipped++; counts.errors++; return; }
+                    if (!merged) {
+                        database.markConflictingSourceSeen(existing, scanStarted);
+                        counts.skipped++;
+                        return;
+                    }
                 }
-                if (manualMatch != null) {
-                    database.upsertScannedFile(scannedFile(
-                            entry, manualMatch.uri, probe.sample,
-                            probe.fullFingerprint, scanStarted));
-                    database.setLibraryFingerprint(
-                            manualMatch.uri, entry.size,
-                            probe.sample, probe.fullFingerprint);
+                if (newSource && !database.linkScannedDuplicate(scannedFile(
+                        entry, manualMatch.uri, probe.sample, probe.fullFingerprint, scanStarted),
+                        manualMatch, verificationGeneration, true)) {
+                    if (existing != null) database.markConflictingSourceSeen(existing, scanStarted);
+                    counts.skipped++;
+                    return;
+                }
+                if (newSource || merge != null) {
                     reapplyFolderSeries(manualMatch.uri, entry);
                     if (merge != null) {
                         for (String cover : merge.obsoleteCoverPaths) {
@@ -500,7 +516,7 @@ public final class FolderScanCoordinator implements AutoCloseable {
                     entry.size, entry.modified, scanStarted);
             if (existing.contentFingerprint.isEmpty() &&
                     fingerprintBudget.reserve(entry.size)) {
-                retainFingerprint(entry, database.scannedFile(identity), scanGeneration);
+                retainFingerprint(entry, database.scannedFile(identity), scanGeneration, verificationGeneration);
             }
             updateRenamedTitle(existing, entry);
             reapplyFolderSeries(existing.canonicalUri, entry);
@@ -518,14 +534,14 @@ public final class FolderScanCoordinator implements AutoCloseable {
                 !existing.documentUri.equals(documentUri) && !readerBusy.getAsBoolean()) {
             if (!publishWhenIdle(entry, scanGeneration, () ->
                     !imports.isProcessing(existing.canonicalUri) &&
-                            database.relinkCanonicalUri(existing.canonicalUri, documentUri))) {
+                            relinkTitle(existing.canonicalUri, documentUri))) {
                 counts.skipped++; counts.errors++; return;
             }
         }
 
         if (probe.sample.isEmpty()) probe.sample = imports.sampleContent(entry.uri, entry.size);
 
-        if (existing == null && !probe.sample.isEmpty()) {
+        if (newSource && !probe.sample.isEmpty()) {
             if (!readerBusy.getAsBoolean() &&
                     reconnectMissingManual(entry, probe, scanStarted, scanGeneration)) {
                 counts.updated++;
@@ -533,7 +549,8 @@ public final class FolderScanCoordinator implements AutoCloseable {
             }
             for (LibraryDatabase.ScannedFile candidate : database.duplicateCandidates(
                     identity, entry.size, probe.sample)) {
-                if (database.get(candidate.canonicalUri).uri.isEmpty()) continue;
+                ReadingProgress canonical = database.get(candidate.canonicalUri);
+                if (canonical.uri.isEmpty()) continue;
                 try {
                     if (probe.fullFingerprint.isEmpty()) {
                         probe.fullFingerprint = ContentFingerprint.full(context, entry.uri);
@@ -542,15 +559,18 @@ public final class FolderScanCoordinator implements AutoCloseable {
                             context, Uri.parse(candidate.documentUri));
                     if (!candidate.contentFingerprint.isEmpty() &&
                             !candidate.contentFingerprint.equals(candidateFingerprint)) continue;
-                    if (candidate.contentFingerprint.isEmpty()) {
-                        database.setScannedFingerprint(
-                                candidate.sourceIdentity, candidateFingerprint);
-                    }
                     if (!probe.fullFingerprint.equals(candidateFingerprint)) continue;
+                    // A copy's hash does not by itself prove what its canonical file contains.
+                    if (!candidate.documentUri.equals(canonical.uri) &&
+                            !candidateFingerprint.equals(canonical.contentFingerprint)) continue;
                     if (!scanStillConfigured(entry, scanGeneration)) return;
-                    database.upsertScannedFile(scannedFile(
-                            entry, candidate.canonicalUri, probe.sample,
-                            probe.fullFingerprint, scanStarted));
+                    if (!database.linkScannedDuplicate(scannedFile(
+                            entry, canonical.uri, probe.sample, probe.fullFingerprint, scanStarted),
+                            canonical, verificationGeneration, false)) {
+                        if (existing != null) database.markConflictingSourceSeen(existing, scanStarted);
+                        counts.skipped++;
+                        return;
+                    }
                     reapplyFolderSeries(candidate.canonicalUri, entry);
                     counts.duplicates++;
                     return;
@@ -570,7 +590,7 @@ public final class FolderScanCoordinator implements AutoCloseable {
                                     !readerBusy.getAsBoolean() &&
                                     publishWhenIdle(entry, scanGeneration, () ->
                                             !imports.isProcessing(candidate.canonicalUri) &&
-                                            database.reconnectByFingerprint(candidate.canonicalUri,
+                                            reconnectTitle(candidate.canonicalUri,
                                                     candidate, scannedFile(entry, documentUri,
                                                             probe.sample, probe.fullFingerprint,
                                                             scanStarted)))) {
@@ -607,30 +627,22 @@ public final class FolderScanCoordinator implements AutoCloseable {
                             !latest.favorite && !latest.read && !latest.manualSource && !latest.titleOverride &&
                             latest.seriesOverride == LibraryDatabase.SERIES_AUTOMATIC &&
                             database.bookmarks(documentUri).isEmpty()) {
-                        CoverStore.delete(context, database.forget(documentUri));
+                        String cover = database.forget(documentUri);
+                        preferences.forgetSplitWidePages(java.util.Collections.singletonList(documentUri));
+                        CoverStore.delete(context, cover);
                     }
                 });
             }
             return;
         }
 
-        if (probe.fullFingerprint.isEmpty() && !probe.sample.isEmpty() &&
-                fingerprintBudget.reserve(entry.size)) {
-            try {
-                probe.fullFingerprint = ContentFingerprint.full(context, entry.uri);
-                if (!probe.sample.equals(imports.sampleContent(entry.uri, entry.size))) {
-                    probe.fullFingerprint = "";
-                }
-            } catch (IOException | RuntimeException ignored) {
-                probe.fullFingerprint = "";
-            }
-        }
         if (!scanStillConfigured(entry, scanGeneration)) return;
-        database.upsertScannedFile(scannedFile(
-                entry, documentUri, probe.sample, probe.fullFingerprint, scanStarted));
-        if (!probe.fullFingerprint.isEmpty()) {
-            LibraryDatabase.ScannedFile saved = database.scannedFile(identity);
-            database.retainScannedFingerprint(saved, probe.sample, probe.fullFingerprint);
+        long importedGeneration = database.captureVerificationGeneration();
+        String independentSample = imports.sampleContent(entry.uri, entry.size);
+        if (!scanStillConfigured(entry, scanGeneration)) return;
+        database.upsertScannedFile(scannedFile(entry, documentUri, independentSample, "", scanStarted));
+        if (fingerprintBudget.reserve(entry.size)) {
+            retainFingerprint(entry, database.scannedFile(identity), scanGeneration, importedGeneration);
         }
         if (previouslyImported) counts.updated++;
         else counts.imported++;
@@ -669,6 +681,11 @@ public final class FolderScanCoordinator implements AutoCloseable {
                 DocumentInfo.stripSupportedExtension(entry.displayName));
     }
 
+    private static boolean conflictsWithProbe(String sample, String full, FingerprintProbe probe) {
+        return !full.isEmpty() ? !full.equals(probe.fullFingerprint)
+                : !sample.isEmpty() && !sample.equals(probe.sample);
+    }
+
     private ReadingProgress findExactManualDuplicate(
             LibraryFolderScanner.Entry entry,
             String excludedCanonicalUri,
@@ -690,16 +707,15 @@ public final class FolderScanCoordinator implements AutoCloseable {
                 Uri candidateUri = Uri.parse(candidate.uri);
                 String candidateSample = ContentFingerprint.sample(
                         context, candidateUri, candidate.documentSize);
-                database.setLibraryFingerprint(
-                        candidate.uri, candidate.documentSize, candidateSample, "");
+                // A comparison with an unrelated scan result must not alter the manual
+                // entry's retained identity. Only the successful match is published.
                 if (!probe.sample.equals(candidateSample)) continue;
                 if (probe.fullFingerprint.isEmpty()) {
                     probe.fullFingerprint = ContentFingerprint.full(context, entry.uri);
                 }
                 String candidateFingerprint = ContentFingerprint.full(context, candidateUri);
-                database.setLibraryFingerprint(
-                        candidate.uri, candidate.documentSize,
-                        candidateSample, candidateFingerprint);
+                if (!candidate.contentFingerprint.isEmpty() &&
+                        !candidate.contentFingerprint.equals(candidateFingerprint)) continue;
                 if (probe.fullFingerprint.equals(candidateFingerprint)) return candidate;
             } catch (IOException | RuntimeException ignored) {
                 // A revoked manual grant is not evidence that two entries are identical.
@@ -726,7 +742,7 @@ public final class FolderScanCoordinator implements AutoCloseable {
                         !scanStillConfigured(entry, scanGeneration) ||
                         readerBusy.getAsBoolean()) continue;
                 if (publishWhenIdle(entry, scanGeneration, () ->
-                        !imports.isProcessing(candidate.uri) && database.reconnectByFingerprint(candidate.uri, null,
+                        !imports.isProcessing(candidate.uri) && reconnectTitle(candidate.uri, null,
                                 scannedFile(entry, entry.uri.toString(), probe.sample,
                                         probe.fullFingerprint, scanStarted)))) {
                     reapplyFolderSeries(entry.uri.toString(), entry);
@@ -737,6 +753,19 @@ public final class FolderScanCoordinator implements AutoCloseable {
             }
         }
         return false;
+    }
+
+    private boolean relinkTitle(String before, String after) {
+        if (!database.relinkCanonicalUri(before, after)) return false;
+        preferences.moveSplitWidePages(before, after);
+        return true;
+    }
+
+    private boolean reconnectTitle(String before, LibraryDatabase.ScannedFile proof,
+            LibraryDatabase.ScannedFile replacement) {
+        if (!database.reconnectByFingerprint(before, proof, replacement)) return false;
+        preferences.moveSplitWidePages(before, replacement.documentUri);
+        return true;
     }
 
     /** Serialize URI transfers with reader activation; never hold a DB transaction while waiting. */
@@ -765,7 +794,8 @@ public final class FolderScanCoordinator implements AutoCloseable {
     }
 
     private void retainFingerprint(LibraryFolderScanner.Entry entry,
-            LibraryDatabase.ScannedFile source, int scanGeneration) {
+            LibraryDatabase.ScannedFile source, int scanGeneration, long verificationGeneration) {
+        if (source == null) return;
         String before = imports.sampleContent(entry.uri, entry.size);
         if (before.isEmpty() || (!source.sampleSignature.isEmpty() &&
                 !source.sampleSignature.equals(before))) return;
@@ -773,7 +803,7 @@ public final class FolderScanCoordinator implements AutoCloseable {
             String full = ContentFingerprint.full(context, entry.uri);
             if (!scanStillConfigured(entry, scanGeneration) ||
                     !before.equals(imports.sampleContent(entry.uri, entry.size))) return;
-            database.retainScannedFingerprint(source, before, full);
+            database.retainScannedFingerprint(source, verificationGeneration, before, full);
         } catch (IOException | RuntimeException ignored) {
             // Future scans can retry while the source is still accessible.
         }

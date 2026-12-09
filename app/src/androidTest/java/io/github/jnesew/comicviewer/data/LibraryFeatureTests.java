@@ -6,15 +6,26 @@ import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
+import android.view.ContextThemeWrapper;
+import io.github.jnesew.comicviewer.R;
 import io.github.jnesew.comicviewer.library.FolderScanCoordinator;
 import io.github.jnesew.comicviewer.library.LibraryImportCoordinator;
 import io.github.jnesew.comicviewer.library.LibraryQueryController;
 import io.github.jnesew.comicviewer.model.LibraryFolder;
+import io.github.jnesew.comicviewer.model.PageInfo;
 import io.github.jnesew.comicviewer.model.ReadingProgress;
+import io.github.jnesew.comicviewer.reader.ReaderController;
+import io.github.jnesew.comicviewer.reader.ReaderSession;
 import io.github.jnesew.comicviewer.render.BufferingPolicy;
+import io.github.jnesew.comicviewer.ui.ReaderScreen;
+import java.io.File;
+import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** Production SQLite, document-provider traversal and worker publication, without runtime libraries. */
 final class LibraryFeatureTests {
@@ -172,6 +183,7 @@ final class LibraryFeatureTests {
     private final class Scanning implements AutoCloseable {
         final ReaderPreferences prefs;
         final AtomicBoolean busy = new AtomicBoolean();
+        final AtomicInteger imported = new AtomicInteger(-1);
         LibraryImportCoordinator imports;
         FolderScanCoordinator scans;
         final java.util.ArrayList<ScanNotice> notices = new java.util.ArrayList<>();
@@ -199,7 +211,10 @@ final class LibraryFeatureTests {
             }
             fixture("reset", null);
             main(() -> {
-                imports = new LibraryImportCoordinator(context, db, null);
+                imports = new LibraryImportCoordinator(context, db, new LibraryImportCoordinator.Listener() {
+                    @Override public void onLibraryChanged() { }
+                    @Override public void onImportFinished(int count) { imported.set(count); }
+                });
                 scans = new FolderScanCoordinator(context, db, prefs, imports, busy::get,
                         new FolderScanCoordinator.Listener() {
                             @Override public void onLibraryChanged() { }
@@ -212,6 +227,12 @@ final class LibraryFeatureTests {
         void add(String id) { main(() -> scans.selectFolder(tree(id))); waitIdle(); }
         void remove(String id) { main(() -> scans.removeFolder(tree(id).toString())); waitIdle(); }
         void rescan() { main(() -> scans.maybeScanLibraryFolder(true)); waitIdle(); }
+        int importComics(Uri... uris) {
+            imported.set(-1);
+            main(() -> imports.importComics(List.of(uris)));
+            await(() -> imported.get() >= 0, "Import did not finish");
+            return imported.get();
+        }
         void waitIdle() {
             long end = System.currentTimeMillis() + 15_000;
             while (System.currentTimeMillis() < end) {
@@ -286,10 +307,14 @@ final class LibraryFeatureTests {
                     new io.github.jnesew.comicviewer.model.PageInfo("page2.png", 80, 120)));
             ReadingProgress progress = db.get(old); progress.page = 1; progress.lastOpened = 123;
             db.saveReadingProgress(progress); db.toggleSeriesFavorite(progress.seriesId);
+            flow.prefs.setSplitWidePages(old, true);
             flow.add(second); flow.rescan(); equal(1, all().size());
             equal(2, db.sourceCopies(old).size()); equal(old, all().get(0).uri);
+            check(flow.prefs.splitWidePages(old));
             flow.remove(first); equal(1, all().size());
             progress = all().get(0); check(progress.available && !progress.uri.equals(old));
+            check(flow.prefs.splitWidePages(progress.uri));
+            check(!flow.prefs.splitWidePages(old));
             equal("My title", progress.title); equal("My series", progress.seriesTitle);
             equal(1, progress.page); equal(123L, progress.lastOpened);
             check(progress.favorite && progress.read && progress.seriesFavorite);
@@ -300,6 +325,9 @@ final class LibraryFeatureTests {
             } catch (java.io.IOException error) { throw new AssertionError("Retained copy did not open", error); }
             flow.remove(second); check(!all().get(0).available); check(all().get(0).favorite);
             equal(0, db.confirmedMissingItems(flow.prefs.libraryFolderUris()).size());
+            check(flow.prefs.splitWidePages(progress.uri));
+            flow.prefs.forgetSplitWidePages(List.of(progress.uri));
+            check(!flow.prefs.splitWidePages(progress.uri));
         }
     }
 
@@ -329,6 +357,564 @@ final class LibraryFeatureTests {
             options("distinct", "hideA"); flow.rescan();
             equal(1, db.confirmedMissingItems(flow.prefs.libraryFolderUris()).size());
             check(all().stream().anyMatch(item -> item.available));
+        }
+    }
+
+    void incompleteCursorExtras() {
+        try (Scanning flow = new Scanning()) {
+            flow.add("a");
+            String key = all().get(0).uri;
+            for (String extra : List.of("loadingA", "listingErrorA")) {
+                options(extra);
+                flow.rescan();
+                check(db.get(key).available);
+                check(db.confirmedMissingItems(flow.prefs.libraryFolderUris()).isEmpty());
+                LibraryFolderScanner.DirectoryCache cache = new LibraryFolderScanner.DirectoryCache();
+                try {
+                    var partial = LibraryFolderScanner.scan(context, tree("a"), () -> false, entry -> { }, cache);
+                    check(!partial.complete());
+                    options();
+                    var overlap = LibraryFolderScanner.scan(
+                            context, tree("a-series"), () -> false, entry -> { }, cache);
+                    check(overlap.complete());
+                    equal(0, overlap.cachedDirectories);
+                    equal(1, overlap.supportedFiles);
+                } catch (IOException error) { throw new AssertionError(error); }
+            }
+            options("hideA");
+            flow.rescan();
+            equal(key, db.confirmedMissingItems(flow.prefs.libraryFolderUris()).get(0).uri);
+        }
+    }
+
+    void failedReplacementsPreserveSavedState() {
+        try (Scanning flow = new Scanning()) {
+            flow.add("a");
+            String scanned = all().get(0).uri;
+            ReadingProgress beforeScan = seedSavedState(scanned);
+            options("changedA", "failOpenA");
+            flow.rescan();
+            assertSavedState(beforeScan);
+            check(db.confirmedMissingItems(flow.prefs.libraryFolderUris()).isEmpty());
+            options("changedA");
+            flow.rescan();
+            equal(2, db.get(scanned).pageCount);
+            equal("Replacement", db.get(scanned).originalTitle);
+            assertUserState(scanned);
+
+            equal(1, flow.importComics(manual()));
+            ReadingProgress beforeImport = seedSavedState(manual().toString());
+            Uri missing = Uri.fromFile(new File(context.getCacheDir(), "missing-fixture-comic.cbz"));
+            options("changedManual", "modifiedManual", "failManual");
+            equal(0, flow.importComics(manual(), missing));
+            assertSavedState(beforeImport);
+            check(db.get(missing.toString()).uri.isEmpty());
+
+            options("modifiedManual", "brokenManual");
+            equal(0, flow.importComics(manual()));
+            assertSavedState(beforeImport);
+
+            options("changedManual");
+            equal(1, flow.importComics(manual()));
+            ReadingProgress replacement = db.get(manual().toString());
+            equal(beforeImport.documentSize, replacement.documentSize);
+            equal(beforeImport.documentModified, replacement.documentModified);
+            equal(2, replacement.pageCount);
+            equal(2, db.pageIndex(replacement.uri).size());
+            check(!replacement.sampleSignature.equals(beforeImport.sampleSignature));
+            check(!replacement.contentFingerprint.isEmpty() &&
+                    !replacement.contentFingerprint.equals(beforeImport.contentFingerprint));
+            assertUserState(replacement.uri);
+
+            options("prefixManual");
+            equal(1, flow.importComics(manual()));
+            ReadingProgress samePrefix = db.get(replacement.uri);
+            equal(3, samePrefix.pageCount);
+            options("prefixManual", "changedManual");
+            equal(1, flow.importComics(manual()));
+            ReadingProgress changedTail = db.get(replacement.uri);
+            equal(samePrefix.sampleSignature, changedTail.sampleSignature);
+            equal(samePrefix.documentSize, changedTail.documentSize);
+            equal(samePrefix.documentModified, changedTail.documentModified);
+            equal(2, changedTail.pageCount);
+            check(!changedTail.contentFingerprint.isEmpty() &&
+                    !changedTail.contentFingerprint.equals(samePrefix.contentFingerprint));
+        }
+    }
+
+    void coverRollbackPreservesBytes() {
+        try (Scanning flow = new Scanning()) {
+            equal(1, flow.importComics(manual()));
+            ReadingProgress original = db.get(manual().toString());
+            byte[] originalBytes = coverBytes(original.coverPath);
+            String[] originalFiles = testCoverFiles(original.uri);
+            options("changedManual");
+            // Fail on publication, after the new image was actually generated.
+            db.getWritableDatabase().execSQL("CREATE TRIGGER reject_test_thumbnail BEFORE UPDATE OF cover_path " +
+                    "ON progress WHEN NEW.cover_path != '' BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+            try {
+                equal(0, flow.importComics(manual()));
+                equal(original.coverPath, db.get(original.uri).coverPath);
+                check(java.util.Arrays.equals(originalBytes, coverBytes(original.coverPath)));
+                check(java.util.Arrays.equals(originalFiles, testCoverFiles(original.uri)));
+            } finally { db.getWritableDatabase().execSQL("DROP TRIGGER reject_test_thumbnail"); }
+            equal(1, flow.importComics(manual()));
+            String replacement = db.get(original.uri).coverPath;
+            check(!java.util.Arrays.equals(originalBytes, coverBytes(replacement)));
+            check(!CoverStore.exists(original.coverPath));
+            CoverStore.delete(context, db.forget(original.uri));
+        }
+    }
+
+    void coverBackfillDoesNotUndoForget() {
+        try (Scanning flow = new Scanning()) {
+            equal(1, flow.importComics(manual()));
+            String key = manual().toString();
+            String old = db.get(key).coverPath;
+            db.setCover(key, "", LibraryDatabase.COVER_PENDING);
+            CoverStore.delete(context, old);
+            String[] originalFiles = testCoverFiles(key);
+            int nextOpen = fixture("stats", null).getInt("manualOpens") + 1;
+            Bundle block = new Bundle();
+            block.putInt("blockManualOpen", nextOpen);
+            fixture("options", block);
+            flow.imports.startCoverBackfill();
+            try {
+                await(() -> fixture("stats", null).getInt("manualOpens") == nextOpen,
+                        "Cover backfill did not reach provider");
+                CoverStore.delete(context, db.forget(key));
+            } finally { fixture("release-open", null); }
+            await(() -> !flow.imports.isProcessing(key), "Backfill did not finish");
+            check(db.get(key).uri.isEmpty());
+            check(db.pageIndex(key).isEmpty());
+            check(java.util.Arrays.equals(originalFiles, testCoverFiles(key)));
+        }
+    }
+
+    private static byte[] coverBytes(String path) {
+        try { return java.nio.file.Files.readAllBytes(new File(path).toPath()); }
+        catch (java.io.IOException error) { throw new AssertionError(error); }
+    }
+
+    private String[] testCoverFiles(String key) {
+        String prefix = io.github.jnesew.comicviewer.util.CacheKey.digest(key);
+        String[] result = new File(context.getFilesDir(), "covers").list((dir, name) -> name.startsWith(prefix));
+        check(result != null);
+        java.util.Arrays.sort(result);
+        return result;
+    }
+
+    private ReadingProgress seedSavedState(String key) {
+        db.setComicMetadata(key, "My title", LibraryDatabase.SERIES_AUTOMATIC, "", "");
+        db.applyDetectedSeries(key, "Old grouping", "7", "", "");
+        db.replacePageIndex(key, List.of(new PageInfo("page0.png", 80, 120),
+                new PageInfo("page1.png", 80, 120), new PageInfo("page2.png", 80, 120)));
+        ReadingProgress progress = db.get(key);
+        progress.page = 1;
+        progress.lastOpened = 123;
+        db.saveReadingProgress(progress);
+        db.toggleBookmark(key, 1);
+        db.setReadStatus(key, true);
+        return db.get(key);
+    }
+
+    private void assertSavedState(ReadingProgress before) {
+        ReadingProgress after = db.get(before.uri);
+        assertUserState(after.uri);
+        equal(before.originalTitle, after.originalTitle);
+        equal(before.documentSize, after.documentSize);
+        equal(before.documentModified, after.documentModified);
+        equal(before.sampleSignature, after.sampleSignature);
+        equal(before.contentFingerprint, after.contentFingerprint);
+        equal(3, after.pageCount);
+        check(after.indexComplete);
+        equal(List.of("page0.png", "page1.png", "page2.png"),
+                db.pageIndex(after.uri).stream().map(page -> page.name).toList());
+        equal("Old grouping", after.seriesTitle);
+        equal("7", after.seriesNumber);
+        equal(before.coverPath, after.coverPath);
+        equal(LibraryDatabase.COVER_READY, after.coverState);
+        check(CoverStore.exists(after.coverPath));
+    }
+
+    private void assertUserState(String key) {
+        ReadingProgress progress = db.get(key);
+        equal("My title", progress.title);
+        equal(1, progress.page);
+        equal(123L, progress.lastOpened);
+        check(progress.read && db.isBookmarked(key, 1));
+    }
+
+    void duplicateSeriesChoice(boolean standalone) {
+        try (Scanning flow = new Scanning()) {
+            flow.add("a");
+            String scanned = all().get(0).uri;
+            db.setManualSeries(scanned, standalone ? "" : "Selected series", standalone ? "" : "7B");
+            ReadingProgress edited = db.get(scanned);
+            equal(1, flow.importComics(manual()));
+            flow.rescan();
+            equal(1, all().size());
+            db.close();
+            flow.rescan();
+            ReadingProgress remaining = db.get(manual().toString());
+            equal(edited.seriesOverride, remaining.seriesOverride);
+            equal(edited.seriesId, remaining.seriesId);
+            equal(edited.seriesNumber, remaining.seriesNumber);
+            equal(edited.seriesTitle, remaining.seriesTitle);
+        }
+    }
+
+    void singleImportReplacesFingerprint() {
+        try (Scanning flow = new Scanning()) {
+            equal(1, flow.importComics(manual()));
+            ReadingProgress original = db.get(manual().toString());
+            check(!original.contentFingerprint.isEmpty() && CoverStore.exists(original.coverPath));
+            try (OpeningReader reader = new OpeningReader(flow)) {
+                main(() -> reader.session.openComic(manual(), true));
+                reader.awaitOpen(1);
+                equal(original.contentFingerprint, db.get(original.uri).contentFingerprint);
+                options("changedManual");
+                main(() -> reader.session.openComic(manual(), true));
+                reader.awaitOpen(2);
+                ReadingProgress latest = db.get(original.uri);
+                equal(original.documentSize, latest.documentSize);
+                equal(original.documentModified, latest.documentModified);
+                check(!original.sampleSignature.equals(latest.sampleSignature));
+                check(!latest.contentFingerprint.isEmpty() &&
+                        !original.contentFingerprint.equals(latest.contentFingerprint));
+                equal(2, latest.pageCount);
+                check(!CoverStore.exists(original.coverPath));
+            }
+            options("failManual");
+            flow.add("a");
+            equal(2, all().size());
+            check(db.get(original.uri).manualSource);
+        }
+    }
+
+    void singleImportDetectsChangedTail() {
+        try (Scanning flow = new Scanning(); OpeningReader reader = new OpeningReader(flow)) {
+            options("prefixManual");
+            main(() -> reader.session.openComic(manual(), true));
+            reader.awaitOpen(1);
+            ReadingProgress original = db.get(manual().toString());
+            check(!original.sampleSignature.isEmpty() && !original.contentFingerprint.isEmpty());
+            equal(3, original.pageCount);
+            db.toggleFavorite(original.uri);
+            db.toggleBookmark(original.uri, 1);
+
+            options("prefixManual", "changedManual");
+            main(() -> reader.session.openComic(manual(), true));
+            reader.awaitOpen(2);
+            ReadingProgress replacement = db.get(original.uri);
+            equal(original.documentSize, replacement.documentSize);
+            equal(original.documentModified, replacement.documentModified);
+            equal(original.sampleSignature, replacement.sampleSignature);
+            check(!replacement.contentFingerprint.isEmpty() &&
+                    !original.contentFingerprint.equals(replacement.contentFingerprint));
+            equal(2, replacement.pageCount);
+            check(replacement.favorite && db.isBookmarked(original.uri, 1));
+        }
+    }
+
+    void unverifiedManualReimportReindexes(boolean overBudget) {
+        try (Scanning flow = new Scanning()) {
+            if (overBudget) options("prefixManual", "largeManual");
+            else options("prefixManual");
+            equal(1, flow.importComics(manual()));
+            ReadingProgress original = db.get(manual().toString());
+            if (overBudget) {
+                // A scan with a different budget may already have verified this source.
+                check(original.contentFingerprint.isEmpty());
+                try {
+                    db.setLibraryFingerprint(original.uri, original.documentSize,
+                            original.sampleSignature, ContentFingerprint.full(context, manual()));
+                } catch (IOException error) { throw new AssertionError(error); }
+                original = db.get(original.uri);
+            }
+            check(!original.sampleSignature.isEmpty() && !original.contentFingerprint.isEmpty());
+            check(db.pageIndex(original.uri).stream().allMatch(page -> page.width == 80 && page.height == 120));
+            equal(3, db.pageIndex(original.uri).size());
+            db.toggleFavorite(original.uri);
+            db.toggleBookmark(original.uri, 1);
+
+            LibraryDatabase.ScannedFile proof = source("fixture-scan", original.uri, original.uri, 10);
+            proof.documentSize = original.documentSize;
+            proof.documentModified = original.documentModified;
+            proof.sampleSignature = original.sampleSignature;
+            proof.contentFingerprint = original.contentFingerprint;
+            db.upsertScannedFile(proof);
+
+            Bundle replacementOptions = new Bundle();
+            replacementOptions.putBoolean("prefixManual", true);
+            replacementOptions.putBoolean("resizedManual", true);
+            replacementOptions.putBoolean("largeManual", overBudget);
+            if (!overBudget) {
+                // The prefix read succeeds; just the following full stream open fails.
+                replacementOptions.putInt("failManualOpen", fixture("stats", null).getInt("manualOpens") + 2);
+            }
+            fixture("options", replacementOptions);
+            if (overBudget) {
+                equal(1, flow.importComics(manual()));
+            } else {
+                try (OpeningReader reader = new OpeningReader(flow)) {
+                    main(() -> reader.session.openComic(manual(), true));
+                    reader.awaitOpen(1);
+                    await(() -> hasReplacementPageGeometry(manual().toString()), "Reader reused old page geometry");
+                }
+            }
+
+            ReadingProgress after = db.get(original.uri);
+            equal(original.documentSize, after.documentSize);
+            equal(original.documentModified, after.documentModified);
+            equal(original.sampleSignature, after.sampleSignature);
+            check(after.contentFingerprint.isEmpty());
+            check(db.scannedFile(proof.sourceIdentity).contentFingerprint.isEmpty());
+            check(after.favorite && db.isBookmarked(original.uri, 1));
+            check(hasReplacementPageGeometry(original.uri));
+        }
+    }
+
+    private boolean hasReplacementPageGeometry(String uri) {
+        List<PageInfo> pages = db.pageIndex(uri);
+        return pages.size() == 3 && pages.stream().allMatch(page -> page.width == 128 && page.height == 80);
+    }
+
+    void replacementDetachesOldCopies() {
+        try (Scanning flow = new Scanning()) {
+            String canonical = manual().toString();
+            equal(1, flow.importComics(manual()));
+            ReadingProgress original = db.get(canonical);
+            check(!original.contentFingerprint.isEmpty());
+            db.toggleFavorite(canonical);
+            db.toggleBookmark(canonical, 1);
+            flow.add("a");
+            equal(1, all().size());
+            equal(1, db.sourceCopies(canonical).size());
+            LibraryDatabase.ScannedFile oldCopy = db.sourceCopies(canonical).get(0);
+            equal(original.contentFingerprint, oldCopy.contentFingerprint);
+
+            // Reimporting the very same bytes keeps the existing association.
+            equal(1, flow.importComics(manual()));
+            equal(canonical, db.scannedFile(oldCopy.sourceIdentity).canonicalUri);
+
+            long oldGeneration = db.captureVerificationGeneration();
+            options("changedManual");
+            equal(1, flow.importComics(manual()));
+            ReadingProgress replacement = db.get(canonical);
+            check(!replacement.contentFingerprint.isEmpty() &&
+                    !original.contentFingerprint.equals(replacement.contentFingerprint));
+            check(replacement.favorite && db.isBookmarked(canonical, 1));
+            LibraryDatabase.ScannedFile detached = db.scannedFile(oldCopy.sourceIdentity);
+            equal(detached.documentUri, detached.canonicalUri);
+            check(detached.sampleSignature.isEmpty() && detached.contentFingerprint.isEmpty());
+            // A scan that hashed the old canonical before the import cannot relink it.
+            check(!db.linkScannedDuplicate(oldCopy, original, oldGeneration, true));
+
+            flow.add("b");
+            flow.rescan();
+            equal(2, all().size());
+            ReadingProgress oldTitle = all().stream().filter(item -> !item.uri.equals(canonical))
+                    .findFirst().orElseThrow();
+            equal(original.contentFingerprint, oldTitle.contentFingerprint);
+            equal(2, db.sourceCopies(oldTitle.uri).size());
+            check(db.sourceCopies(canonical).isEmpty());
+            equal(replacement.contentFingerprint, db.get(canonical).contentFingerprint);
+
+            // Once the bytes match again, the ordinary scan can merge verified copies.
+            options();
+            equal(1, flow.importComics(manual()));
+            flow.rescan();
+            equal(1, all().size());
+            equal(2, db.sourceCopies(canonical).size());
+        }
+    }
+
+    void replacedScannedComicDoesNotMerge() {
+        try (Scanning flow = new Scanning()) {
+            flow.add("a");
+            String scanned = all().get(0).uri;
+            flow.add("b");
+            equal(2, db.sourceCopies(scanned).size());
+            ReadingProgress original = db.get(scanned);
+            check(!original.contentFingerprint.isEmpty());
+            original.page = 1;
+            original.lastOpened = 123;
+            db.saveReadingProgress(original);
+            db.toggleFavorite(scanned);
+            db.toggleBookmark(scanned, 1);
+
+            options("changedA", "changedManual", "modifiedManual");
+            equal(1, flow.importComics(manual()));
+            ReadingProgress manualTitle = db.get(manual().toString());
+            check(!manualTitle.contentFingerprint.isEmpty() &&
+                    !original.contentFingerprint.equals(manualTitle.contentFingerprint));
+
+            // Check the production DB merge guard as well as repeated real folder scans.
+            check(!db.mergeExactDuplicate(manualTitle, db.get(scanned),
+                    db.captureVerificationGeneration(), manualTitle.sampleSignature,
+                    manualTitle.contentFingerprint, null).merged);
+            flow.rescan();
+            flow.rescan();
+            equal(2, all().size());
+            ReadingProgress kept = db.get(scanned);
+            check(kept.available && kept.favorite && db.isBookmarked(scanned, 1));
+            equal(123L, kept.lastOpened);
+            equal(original.contentFingerprint, kept.contentFingerprint);
+            equal(2, db.sourceCopies(scanned).size());
+            ReadingProgress unchanged = db.get(manualTitle.uri);
+            check(!unchanged.favorite && db.bookmarks(manualTitle.uri).isEmpty());
+            equal(0L, unchanged.lastOpened);
+            check(db.sourceCopies(manualTitle.uri).isEmpty());
+        }
+    }
+
+    void unverifiedReimportInvalidatesProof() {
+        String canonical = "manual";
+        db.ensureImported(canonical, "Manual", 100, 200, "same-prefix", "", true);
+        db.markManualSource(canonical);
+        ReadingProgress old = db.get(canonical);
+        LibraryDatabase.ScannedFile verified = source("tree", "copy", canonical, 10);
+        verified.documentSize = 100;
+        verified.documentModified = 200;
+        verified.sampleSignature = "same-prefix";
+        verified.contentFingerprint = "old-full";
+
+        long generation = db.captureVerificationGeneration();
+        // An accepting picker read could not hash the new bytes. Even the saved prefix is identical.
+        db.ensureImported(canonical, "Manual", 100, 200, "same-prefix", "", true);
+        ReadingProgress latest = db.get(canonical);
+        equal(old.addedAt, latest.addedAt);
+        equal(old.sampleSignature, latest.sampleSignature);
+        equal(old.contentFingerprint, latest.contentFingerprint);
+        check(!db.linkScannedDuplicate(verified, old, generation, true));
+        check(!db.retainManualFingerprint(old, generation, "same-prefix", "old-full"));
+        check(db.sourceCopies(canonical).isEmpty());
+        check(db.get(canonical).contentFingerprint.isEmpty());
+
+        long nextGeneration = db.captureVerificationGeneration();
+        db.setLibraryFingerprint(canonical, 100, "new-prefix", "");
+        check(!db.linkScannedDuplicate(verified, latest, nextGeneration, true));
+        check(!db.linkScannedDuplicate(verified, db.get(canonical), nextGeneration, true));
+        check(db.sourceCopies(canonical).isEmpty());
+        verified.sampleSignature = "new-prefix";
+        verified.contentFingerprint = "new-full";
+        check(db.linkScannedDuplicate(verified, db.get(canonical), nextGeneration, true));
+        equal("new-full", db.get(canonical).contentFingerprint);
+        equal(1, db.sourceCopies(canonical).size());
+    }
+
+    void unrelatedScanPreservesManualFingerprint() {
+        try (Scanning flow = new Scanning()) {
+            // The provider reports the original size for both sources despite different bytes.
+            options("changedManual");
+            equal(1, flow.importComics(manual()));
+            ReadingProgress original = db.get(manual().toString());
+            check(!original.sampleSignature.isEmpty() && !original.contentFingerprint.isEmpty());
+
+            flow.add("a");
+            equal(2, all().size());
+            ReadingProgress independent = all().stream().filter(item -> !item.uri.equals(original.uri))
+                    .findFirst().orElseThrow();
+            equal(original.documentSize, independent.documentSize);
+            ReadingProgress retained = db.get(original.uri);
+            equal(original.sampleSignature, retained.sampleSignature);
+            equal(original.contentFingerprint, retained.contentFingerprint);
+        }
+    }
+
+    void cancelledOpenCanRetrySameUri() {
+        try (Scanning flow = new Scanning(); OpeningReader reader = new OpeningReader(flow)) {
+            Bundle block = new Bundle();
+            // Sample, full hash, repeat sample and header reads precede the archive descriptor.
+            block.putInt("blockManualOpen", 5);
+            fixture("options", block);
+            main(() -> reader.session.openComic(manual(), true));
+            try {
+                await(() -> fixture("stats", null).getInt("manualOpens") == 5,
+                        "First reader open did not reach the provider");
+                Bundle retry = new Bundle();
+                retry.putBoolean("changedManual", true);
+                retry.putBoolean("modifiedManual", true);
+                retry.putInt("blockManualRetry", 6);
+                fixture("options", retry);
+                main(() -> {
+                    reader.session.cancelOpening();
+                    reader.session.openComic(manual(), true);
+                    check(reader.session.isOpening());
+                });
+                fixture("release-open", null);
+                await(() -> fixture("stats", null).getInt("manualOpens") >= 6,
+                        "Cancelled reader open did not release the worker for the retry");
+                check(db.get(manual().toString()).uri.isEmpty());
+                main(() -> {
+                    check(reader.session.isOpening());
+                    equal(1, reader.loadingFinished.get());
+                });
+            } finally {
+                fixture("release-open", null);
+                fixture("release-retry", null);
+            }
+            reader.awaitOpen(1);
+            main(() -> {
+                check(!reader.session.isOpening() && reader.session.isActive());
+                equal(2, reader.loadingFinished.get());
+            });
+            ReadingProgress reopened = db.get(manual().toString());
+            equal("Replacement", reopened.title);
+            equal(2, reopened.pageCount);
+            check(reopened.manualSource);
+        }
+    }
+
+    private final class OpeningReader implements AutoCloseable, ReaderSession.Host {
+        final AtomicInteger activations = new AtomicInteger();
+        final AtomicInteger loadingFinished = new AtomicInteger();
+        final AtomicReference<String> error = new AtomicReference<>();
+        ReaderSession session;
+
+        OpeningReader(Scanning flow) {
+            main(() -> {
+                Context themed = new ContextThemeWrapper(context, R.style.Theme_ComicViewer);
+                session = new ReaderSession(themed, db, flow.prefs, flow.imports, this);
+                ReaderController controller = new ReaderController(session, new ReaderController.Host() {
+                    public void onHome() { }
+                    public void onComicEditRequested(ReadingProgress issue) { }
+                    public void onChromeVisibilityChanged(boolean visible) { }
+                    public void onKeepScreenOnChanged() { }
+                });
+                ReaderScreen screen = new ReaderScreen(themed, flow.prefs, controller);
+                session.attach(screen);
+                screen.canvas.setListener(controller);
+            });
+        }
+        void awaitOpen(int count) {
+            await(() -> activations.get() >= count || error.get() != null, "Reader did not open");
+            main(() -> {
+                equal(null, error.get());
+                equal(count, activations.get());
+            });
+        }
+        public boolean isFinishing() { return false; }
+        public void onReaderActivated() { activations.incrementAndGet(); }
+        public void onLibraryChanged() { }
+        public void onKeepScreenOnChanged() { }
+        public void onOpening(String message) { }
+        public void onOpeningMessage(String message) { }
+        public void onLoadingFinished() { loadingFinished.incrementAndGet(); }
+        public void onError(String title, String message) { error.set(message); }
+        public void close() {
+            main(session::close);
+            try { session.awaitStopped(); }
+            catch (InterruptedException error) { throw new AssertionError(error); }
+        }
+    }
+
+    private static void await(BooleanSupplier condition, String failure) {
+        long end = android.os.SystemClock.elapsedRealtime() + 10_000;
+        while (!condition.getAsBoolean()) {
+            if (android.os.SystemClock.elapsedRealtime() >= end) throw new AssertionError(failure);
+            android.os.SystemClock.sleep(20);
         }
     }
 

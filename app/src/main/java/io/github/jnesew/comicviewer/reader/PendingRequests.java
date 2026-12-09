@@ -3,6 +3,7 @@ package io.github.jnesew.comicviewer.reader;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.Future;
+import java.util.function.BooleanSupplier;
 
 /** Identity, not URI alone, decides which completion may remove a pending request. */
 final class PendingRequests {
@@ -28,6 +29,12 @@ final class PendingRequests {
     }
     synchronized boolean complete(String key, Request request) {
         return requests.remove(key, request);
+    }
+    synchronized boolean isCurrent(String key, Request request) {
+        return requests.get(key) == request;
+    }
+    synchronized boolean runIfCurrent(String key, Request request, BooleanSupplier action) {
+        return isCurrent(key, request) && action.getAsBoolean();
     }
     synchronized void cancelAll() {
         for (Request request : requests.values()) request.cancel();

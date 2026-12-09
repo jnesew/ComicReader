@@ -17,7 +17,7 @@ import java.util.function.IntConsumer;
 public final class ReaderNavigationDialogs {
     private final Context context;
     public ReaderNavigationDialogs(Context context) { this.context = context; }
-    public void showJump(int page, int pageCount, IntConsumer onSelected) {
+    public AlertDialog showJump(int page, int pageCount, IntConsumer onSelected) {
         EditText input = new EditText(context);
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setSingleLine(true);
@@ -52,6 +52,7 @@ public final class ReaderNavigationDialogs {
         dialog.show();
         input.requestFocus();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        return dialog;
     }
 
     public void showBookmarks(List<Integer> bookmarks, IntConsumer onSelected) {
