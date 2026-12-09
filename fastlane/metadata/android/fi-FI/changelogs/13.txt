@@ -1,0 +1,1 @@
+Sarjan selaustesti kattaa nyt myös leveämmät näkymät. Lukijan ja kirjaston toiminta ei muutu.

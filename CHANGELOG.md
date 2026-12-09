@@ -2,6 +2,11 @@
 
 All notable public changes to PComics for Android are recorded here.
 
+## 1.7.1 - 2026-12-09
+
+- Fix the Android series scrolling test so the fixture overflows on wider layouts.
+  No changes to reader or library behavior.
+
 ## 1.7.0 - 2026-12-09
 
 ### Reading tools

@@ -1,0 +1,1 @@
+Adjusted the Android series scrolling test to cover wider layouts. No change to the reader or library.

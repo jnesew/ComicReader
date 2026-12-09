@@ -27,7 +27,11 @@ public final class SeriesDetailsTests {
     private static final String SIXTH = "Only the sixth issue synopsis.";
 
     private static void seed(LibraryDatabase db, boolean metadata) {
-        for (int number = 1; number <= 36; number++) {
+        seed(db, metadata, 36);
+    }
+
+    private static void seed(LibraryDatabase db, boolean metadata, int issues) {
+        for (int number = 1; number <= issues; number++) {
             String uri = "details:" + number;
             db.ensureImported(uri, "File " + number, 100, 200);
             db.applyDetectedSeries(uri, "Moonlit Atlas", Integer.toString(number), "", "");
@@ -105,7 +109,8 @@ public final class SeriesDetailsTests {
     }
 
     public static void scrollingAndRestoration(Instrumentation instrumentation, LibraryDatabase db) {
-        seed(db, true); prepare(instrumentation);
+        // A wide, low-density viewport can fit the standard fixture in just four issue rows.
+        seed(db, true, 144); prepare(instrumentation);
         main(instrumentation, () -> {
             Context context = context(instrumentation, false, 1f);
             HomeView home = open(context, db, new Commands()); HomeView restored = null;
@@ -114,19 +119,25 @@ public final class SeriesDetailsTests {
                         context.getString(R.string.comic_issue_number, "5"), "The Glass Mountain");
                 text(home, label).performClick(); layout(home);
                 ListView list = find(home, ListView.class);
-                list.scrollListBy(1800); layout(home);
+                check(list.canScrollList(1), "Scroll fixture must extend below the viewport");
+                int step = Math.max(1, list.getHeight() / 2);
+                for (int i = 0; i < 4 && list.getFirstVisiblePosition() == 0; i++) {
+                    list.scrollListBy(step);
+                    layout(home);
+                }
                 check(list.getFirstVisiblePosition() > 0, "Overview did not scroll away");
                 check(text(home, FIFTH) == null && text(home, label) == null, "Header remained visible over issue rows");
                 check(text(home, "Moonlit Atlas") != null && text(home, context.getString(R.string.series_issues)) != null,
                         "Pinned series title or issue controls disappeared");
-                check(list.getChildCount() < 12, "The whole series was inflated instead of recycled");
+                check(list.getChildCount() < list.getCount(), "The whole series was inflated instead of recycled");
                 int firstIssue = firstCardNumber(list);
                 Bundle state = new Bundle(); home.saveState(state);
                 restored = new HomeView(context(instrumentation, true, 1.5f), new LibraryQueryController(db), new Commands());
                 restored.restoreState(state); layout(restored);
                 ListView restoredList = find(restored, ListView.class);
                 check(restoredList.getFirstVisiblePosition() > 0, "Recreation reopened the overview instead of restoring scroll");
-                check(Math.abs(firstCardNumber(restoredList) - firstIssue) <= 2, "Recreation lost the issue anchor after columns changed");
+                check(description(restoredList.getChildAt(0), "File " + firstIssue + ",", true) != null,
+                        "Recreation lost the issue anchor after columns changed");
                 View info = description(restored, context.getString(R.string.series_issue_details), true);
                 check(info != null, "Pinned information action missing"); info.performClick(); layout(restored);
                 check(text(restored, FIFTH) != null, "Information action did not restore expanded issue details");
