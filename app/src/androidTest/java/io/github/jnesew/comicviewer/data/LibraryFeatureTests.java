@@ -7,6 +7,10 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.view.ContextThemeWrapper;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.SeekBar;
 import io.github.jnesew.comicviewer.R;
 import io.github.jnesew.comicviewer.library.FolderScanCoordinator;
 import io.github.jnesew.comicviewer.library.LibraryImportCoordinator;
@@ -125,6 +129,97 @@ final class LibraryFeatureTests {
         check(!db.toggleSeriesFavorite(series)); check(db.get("two").favorite);
     }
 
+    // Older Android SQLite versions cannot DROP COLUMN.
+    static void restoreLegacySeries(SQLiteDatabase sql, boolean hasFavorite) {
+        sql.execSQL("ALTER TABLE series RENAME TO series_current");
+        sql.execSQL("CREATE TABLE series (id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "stable_key TEXT NOT NULL UNIQUE,name TEXT NOT NULL,origin TEXT NOT NULL," +
+                (hasFavorite ? "favorite INTEGER NOT NULL DEFAULT 0," : "") +
+                "updated_at INTEGER NOT NULL DEFAULT 0)");
+        sql.execSQL("INSERT INTO series SELECT id,stable_key,name,origin," +
+                (hasFavorite ? "favorite," : "") + "updated_at FROM series_current");
+        sql.execSQL("DROP TABLE series_current");
+    }
+
+    void seriesLayout() {
+        String name = "series-layout-instrumentation.sqlite3";
+        context.deleteDatabase(name);
+        try {
+            long series;
+            try (LibraryDatabase seed = new LibraryDatabase(context, name)) {
+                for (String key : List.of("one", "two", "three")) {
+                    seed.ensureImported(key, key, 100, 200);
+                    seed.applyDetectedSeries(key, "Atlas", key, "", "");
+                }
+                series = seed.get("one").seriesId;
+                seed.toggleSeriesFavorite(series);
+                seed.setReadingMode("one", "single", true);
+                seed.setReadingMode("two", "spread", true);
+                seed.toggleBookmark("two", 3);
+                restoreLegacySeries(seed.getWritableDatabase(), true);
+                seed.getWritableDatabase().setVersion(13);
+            }
+            try (LibraryDatabase upgraded = new LibraryDatabase(context, name)) {
+                ReadingProgress stale = upgraded.get("one");
+                equal(15, upgraded.getReadableDatabase().getVersion());
+                check(stale.seriesFavorite && stale.readingModeOverride && stale.seriesLayout.isEmpty());
+                equal("", stale.seriesZoom);
+                check(upgraded.setSeriesLayout("one", series, "continuous"));
+                check(upgraded.setSeriesZoom("one", series, "fit_page"));
+                check(!upgraded.setSeriesZoom("one", series, "manual"));
+                upgraded.saveReadingProgress(stale);
+                check(!upgraded.get("one").readingModeOverride);
+                check(upgraded.isBookmarked("two", 3));
+                check(upgraded.get("two").readingModeOverride);
+                equal("spread", upgraded.get("two").readingMode);
+                equal("continuous", upgraded.get("three").seriesLayout);
+                equal(0L, upgraded.get("three").lastOpened);
+            }
+            try (LibraryDatabase reopened = new LibraryDatabase(context, name)) {
+                reopened.ensureImported("four", "New", 100, 200);
+                reopened.applyDetectedSeries("four", "Atlas", "4", "", "");
+                equal("continuous", reopened.get("four").seriesLayout);
+                equal("fit_page", reopened.get("four").seriesZoom);
+                reopened.setComicMetadata("four", "Moved", LibraryDatabase.SERIES_MANUAL, "Other", "1");
+                check(!reopened.setSeriesLayout("four", series, "single"));
+                check(!reopened.setSeriesZoom("four", series, "fit_width"));
+                equal("", reopened.get("four").seriesZoom);
+                equal("fit_page", reopened.get("one").seriesZoom);
+                check(reopened.setSeriesZoom("one", series, ""));
+                equal("", reopened.get("three").seriesZoom);
+                equal("", reopened.get("four").seriesLayout);
+                equal("continuous", reopened.get("one").seriesLayout);
+                check(reopened.setSeriesLayout("one", series, ""));
+                equal("", reopened.get("three").seriesLayout);
+                check(reopened.get("two").readingModeOverride);
+            }
+        } finally { context.deleteDatabase(name); }
+    }
+
+    void seriesZoomUpgrade() {
+        String name = "series-zoom-instrumentation.sqlite3";
+        context.deleteDatabase(name);
+        try {
+            try (LibraryDatabase seed = new LibraryDatabase(context, name)) {
+                seed.ensureImported("issue", "Issue", 100, 200);
+                seed.applyDetectedSeries("issue", "Atlas", "1", "", "");
+                SQLiteDatabase sql = seed.getWritableDatabase();
+                restoreLegacySeries(sql, true);
+                sql.execSQL("ALTER TABLE series ADD COLUMN default_layout TEXT NOT NULL DEFAULT ''");
+                sql.execSQL("UPDATE series SET default_layout='spread'");
+                sql.setVersion(14);
+            }
+            try (LibraryDatabase upgraded = new LibraryDatabase(context, name)) {
+                ReadingProgress issue = upgraded.get("issue");
+                equal("spread", issue.seriesLayout);
+                equal("", issue.seriesZoom);
+                check(upgraded.setSeriesZoom("issue", issue.seriesId, "fit_page"));
+                equal("fit_page", upgraded.get("issue").seriesZoom);
+                equal("spread", upgraded.get("issue").seriesLayout);
+            }
+        } finally { context.deleteDatabase(name); }
+    }
+
     void upgradeTen() {
         String name = "version-ten-instrumentation.sqlite3";
         context.deleteDatabase(name);
@@ -137,17 +232,12 @@ final class LibraryFeatureTests {
                 progress.lastOpened = 123; seed.saveReadingProgress(progress);
                 SQLiteDatabase sql = seed.getWritableDatabase();
                 sql.execSQL("DROP TABLE manual_sources");
-                sql.execSQL("ALTER TABLE series RENAME TO series_eleven");
-                sql.execSQL("CREATE TABLE series (id INTEGER PRIMARY KEY AUTOINCREMENT," +
-                        "stable_key TEXT NOT NULL UNIQUE,name TEXT NOT NULL,origin TEXT NOT NULL," +
-                        "updated_at INTEGER NOT NULL DEFAULT 0)");
-                sql.execSQL("INSERT INTO series SELECT id,stable_key,name,origin,updated_at FROM series_eleven");
-                sql.execSQL("DROP TABLE series_eleven");
+                restoreLegacySeries(sql, false);
                 sql.setVersion(10);
             }
             try (LibraryDatabase upgraded = new LibraryDatabase(context, name)) {
                 ReadingProgress progress = upgraded.get("legacy");
-                equal(13, upgraded.getReadableDatabase().getVersion());
+                equal(15, upgraded.getReadableDatabase().getVersion());
                 equal("Edited", progress.title); equal("Series", progress.seriesTitle);
                 equal(1, progress.page); equal(123L, progress.lastOpened);
                 check(progress.favorite && progress.read && !progress.seriesFavorite);
@@ -867,25 +957,173 @@ final class LibraryFeatureTests {
         }
     }
 
+    void pagePickerGestures() {
+        try (Scanning flow = new Scanning(); OpeningReader reader = new OpeningReader(flow)) {
+            flow.prefs.setDefaultReadingLayout("single");
+            main(() -> reader.session.openComic(manual(), true));
+            reader.awaitOpen(1);
+            main(() -> {
+                ReaderScreen screen = reader.screen;
+                int width = io.github.jnesew.comicviewer.util.Ui.dp(context, 320);
+                screen.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(width * 2, View.MeasureSpec.EXACTLY));
+                screen.layout(0, 0, width, width * 2);
+                SeekBar slider = (SeekBar) described(screen, context.getString(R.string.reader_page_slider));
+                check(slider != null && slider.getMax() > 0);
+                int last = slider.getMax();
+                gesture(slider, 1, 1, MotionEvent.ACTION_UP);
+                check(screen.navigating());
+                equal(last, slider.getProgress());
+                equal(0, screen.canvas.page());
+                equal(0, reader.session.progress().page);
+                check(hasOpenHint(screen));
+                gesture(slider, 1, 0, MotionEvent.ACTION_UP);
+                check(hasOpenHint(screen));
+                check(screen.navigating());
+                equal(0, slider.getProgress());
+                check(screen.dismissPageNavigation());
+                gesture(slider, 0, 1, MotionEvent.ACTION_CANCEL);
+                check(!screen.navigating());
+                equal(0, slider.getProgress());
+                equal(0, screen.canvas.page());
+                gesture(slider, 0, 1, MotionEvent.ACTION_UP, () -> {
+                    check(screen.navigating());
+                    check(!hasOpenHint(screen));
+                });
+                check(!screen.navigating());
+                equal(last, screen.canvas.page());
+                gesture(slider, 0, 0, MotionEvent.ACTION_UP);
+                check(screen.navigating());
+                equal(last, reader.session.progress().page);
+                reader.session.trimMemory();
+                check(!screen.navigating());
+                equal(last, slider.getProgress());
+                gesture(slider, 0, 0, MotionEvent.ACTION_UP);
+                View selected = described(screen, context.getString(R.string.reader_open_page, 1));
+                check(selected != null && selected.performClick());
+                check(!screen.navigating());
+                equal(0, screen.canvas.page());
+            });
+        }
+    }
+
+    private static View described(View view, String description) {
+        if (description.contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription())) return view;
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = described(group.getChildAt(i), description);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private boolean hasOpenHint(ReaderScreen screen) {
+        java.util.ArrayList<View> hints = new java.util.ArrayList<>();
+        screen.findViewsWithText(hints, context.getString(R.string.reader_preview_open), View.FIND_VIEWS_WITH_TEXT);
+        return !hints.isEmpty();
+    }
+
+    private static void gesture(SeekBar bar, int from, int to, int end) {
+        gesture(bar, from, to, end, () -> {});
+    }
+
+    private static void gesture(SeekBar bar, int from, int to, int end, Runnable duringMove) {
+        long time = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, end}) {
+            float x = (action == MotionEvent.ACTION_DOWN ? from : to) * (bar.getWidth() - 1);
+            MotionEvent event = MotionEvent.obtain(time, android.os.SystemClock.uptimeMillis(),
+                    action, x, bar.getHeight() / 2f, 0);
+            try { bar.dispatchTouchEvent(event); }
+            finally { event.recycle(); }
+            if (action == MotionEvent.ACTION_MOVE) duringMove.run();
+        }
+    }
+
+    void mixedSeriesNavigation() {
+        try (Scanning flow = new Scanning(); OpeningReader reader = new OpeningReader(flow)) {
+            Uri first = DocumentsContract.buildDocumentUriUsingTree(tree("a"), "a-book");
+            Uri second = manual();
+            Uri third = DocumentsContract.buildDocumentUriUsingTree(tree("b"), "b-book");
+            int number = 0;
+            for (Uri uri : List.of(first, second, third)) {
+                db.ensureImported(uri.toString(), "Issue", 100, 200);
+                db.setComicMetadata(uri.toString(), "Issue", LibraryDatabase.SERIES_MANUAL,
+                        "Mixed series", Integer.toString(++number));
+            }
+            long series = db.get(second.toString()).seriesId;
+            flow.prefs.setDefaultReadingLayout("spread");
+            check(db.setSeriesLayout(second.toString(), series, "continuous"));
+            check(db.setSeriesZoom(second.toString(), series, "fit_page"));
+            flow.prefs.setRememberZoom(true);
+            ReadingProgress remembered = db.get(third.toString());
+            remembered.lastOpened = 1L;
+            remembered.zoomMode = "manual";
+            remembered.zoom = 1.75f;
+            db.saveReadingProgress(remembered);
+            db.setReadingMode(first.toString(), "single", true);
+            db.setReadingMode(third.toString(), "spread", true);
+            main(() -> {
+                // A tall viewport shows several pages of the previous issue at once.
+                reader.screen.canvas.layout(0, 0, 320, 1100);
+                reader.session.openComic(second, false);
+            });
+            reader.awaitOpen(1);
+            AtomicBoolean moved = new AtomicBoolean();
+            await(() -> {
+                main(() -> moved.set(reader.screen.canvas.moveContinuousPage(-1)));
+                return moved.get();
+            }, "Could not move back into the buffered issue");
+            reader.checkPosition(first, "single", 2);
+            main(() -> equal("fit_page", reader.screen.canvas.zoomMode()));
+            main(() -> reader.controller.onNavigateRequested(1));
+            reader.awaitOpen(2);
+            reader.checkPosition(second, "continuous", 0);
+            main(() -> reader.screen.canvas.showPage(2, 1f));
+            moved.set(false);
+            await(() -> {
+                main(() -> moved.set(reader.screen.canvas.moveContinuousPage(1)));
+                return moved.get();
+            }, "Could not move forward into the buffered issue");
+            reader.checkPosition(third, "spread", 0);
+            main(() -> {
+                equal("manual", reader.screen.canvas.zoomMode());
+                check(Math.abs(reader.screen.canvas.zoom() - 1.75f) < 0.001f);
+            });
+            check(db.get(first.toString()).readingModeOverride);
+            check(!db.get(second.toString()).readingModeOverride);
+        }
+    }
+
     private final class OpeningReader implements AutoCloseable, ReaderSession.Host {
         final AtomicInteger activations = new AtomicInteger();
         final AtomicInteger loadingFinished = new AtomicInteger();
         final AtomicReference<String> error = new AtomicReference<>();
         ReaderSession session;
+        ReaderController controller;
+        ReaderScreen screen;
 
         OpeningReader(Scanning flow) {
             main(() -> {
                 Context themed = new ContextThemeWrapper(context, R.style.Theme_ComicViewer);
                 session = new ReaderSession(themed, db, flow.prefs, flow.imports, this);
-                ReaderController controller = new ReaderController(session, new ReaderController.Host() {
+                controller = new ReaderController(session, new ReaderController.Host() {
                     public void onHome() { }
                     public void onComicEditRequested(ReadingProgress issue) { }
                     public void onChromeVisibilityChanged(boolean visible) { }
                     public void onKeepScreenOnChanged() { }
                 });
-                ReaderScreen screen = new ReaderScreen(themed, flow.prefs, controller);
+                screen = new ReaderScreen(themed, flow.prefs, controller);
                 session.attach(screen);
                 screen.canvas.setListener(controller);
+            });
+        }
+        void checkPosition(Uri issue, String layout, int page) {
+            instrumentation.waitForIdleSync();
+            main(() -> {
+                equal(issue.toString(), session.progress().uri);
+                equal(layout, screen.canvas.readingMode());
+                equal(page, screen.canvas.page());
             });
         }
         void awaitOpen(int count) {

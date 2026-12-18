@@ -68,6 +68,15 @@ def pdf():
     (OUT / 'vector.pdf').write_bytes(data)
 
 
+def variable_pages():
+    # Keep the pattern and codec constant across sizes. Include odd edges and a foldout.
+    scans = [(1988, 3056), (1643, 2517), (2049, 3071), (3072, 1987), (1279, 2001),
+             (2048, 3072), (2039, 3075), (1536, 2369), (2281, 3473), (1901, 2899)]
+    strips = [(960, h) for h in (8193, 721, 12287, 2051, 999, 6657)]
+    for name, sizes in [('scans.cbz', scans), ('lengths.cbz', strips)]:
+        archive(name, [(f'{i:03d}.jpg', page(w, h, i, 'JPEG')) for i, (w, h) in enumerate(sizes)])
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     raster = [(f'{i:03d}.jpg', page(1988, 3056, i, 'JPEG')) for i in range(10)]
@@ -89,6 +98,11 @@ def main():
     entries.append(('book.opf', ('<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">synthetic-render-bench</dc:identifier><dc:title>Synthetic benchmark</dc:title></metadata><manifest>' + ''.join(manifest) + '</manifest><spine>' + ''.join(spine) + '</spine></package>').encode()))
     archive('images.epub', entries)
     pdf()
+    variable_pages()
+    write_manifest()
+
+
+def write_manifest():
     fixtures = [{'name': p.name, 'bytes': p.stat().st_size, 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
                 for p in sorted(OUT.iterdir()) if p.suffix in ('.cbz', '.epub', '.pdf')]
     (OUT / 'manifest.json').write_text(json.dumps({'version': 1, 'seed': 77001, 'fixtures': fixtures}, indent=2) + '\n')

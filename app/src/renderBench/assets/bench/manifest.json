@@ -28,9 +28,19 @@
       "sha256": "4cfe074684db060393b02f1cc7dac3c974797939d53a350cf3da6873a5f7780f"
     },
     {
+      "name": "lengths.cbz",
+      "bytes": 3117851,
+      "sha256": "d892970e9196a83277bce574d16949fefe8d96a691f7a83620ead4a200a0824f"
+    },
+    {
       "name": "raster.cbz",
       "bytes": 5291485,
       "sha256": "a34acdaa72e83be4cdc89be1bab3108e8ccff9ae49f81bfd80360c737ea4adfd"
+    },
+    {
+      "name": "scans.cbz",
+      "bytes": 4840168,
+      "sha256": "8736570b661d819a08a51c705ac730881f43669a02b5180516922e3baf92b4d2"
     },
     {
       "name": "strips.cbz",

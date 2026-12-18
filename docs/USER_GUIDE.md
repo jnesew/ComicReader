@@ -143,6 +143,16 @@ pages alone, pairs subsequent portrait pages, and reverses their visible sides f
 is intended for tall strips: width is constrained while the page retains its full scrollable
 height.
 
+Tap the layout control at the bottom of the reader to change just this issue. For issues
+in a series, **Series default** opens the layout choices for the series. Choosing one there
+applies it to this issue and all issues that follow the series default, including future
+imports. Other issues with their own layouts keep them.
+
+- **Follow series** shows the inherited layout and removes the current issue’s exception.
+- **Series default → Use global default** returns the series and the current issue to the
+  layout in Reader options.
+- Standalone comics offer the layout choices directly, including **Use global default**.
+
 In Single page mode, enable **Split wide pages** in the layout menu to read wide scanned
 images one half at a time, in the title's reading direction. The choice is saved for that
 comic. Both halves share the same page number and bookmark; PDFs are not split.
@@ -155,12 +165,15 @@ page or spread at once in paged modes; in Continuous it returns to Fit width. Ve
 can look extremely narrow at Fit page. Manual zoom and Actual size obey the existing zoom bounds,
 so Actual size may be approximate for unusually small or large pages.
 
-**Reader options → Page buffering** offers Standard (the original behavior), Increased (roughly
-one screen ahead), and High (up to three screens ahead with some behind). **Device default** uses
-Standard below the 4 GB RAM class, Increased from 4 GB, and High from 8 GB. An explicit saved choice
-always takes priority; choose Device default to restore automatic selection. Extra preparation
-pauses under memory pressure and while the app is backgrounded. Higher settings may prepare
-fewer tiles on memory-limited devices. Buffering never changes saved position or read status.
+**Reader options → Advanced settings → Page buffering** uses **Device default** unless
+you choose a level and save. This selects Standard below the 4 GB RAM class, Increased
+from 4 GB, and High from 8 GB. Choose **Device default** again to restore automatic selection.
+
+Standard skips extra tile preparation. Increased prepares up to one screen ahead.
+High allows more cache space and up to three screens ahead in continuous mode.
+Paged reading, tall strips and PDFs prepare at most one upcoming page, spread or screen.
+Available memory limits how much can be prepared. Extra work pauses under memory pressure
+and in the background. Buffering never changes saved position or read status.
 
 In paged modes, advancing beyond the final page or spread opens the next issue, while moving back
 from the first page opens the final page or spread of the previous issue. Android's system Back
@@ -172,19 +185,23 @@ again. Notices cannot be bookmarked and do not change the missing issue's saved 
 count. Series navigation never wraps.
 
 Each title remembers its page, page-relative scroll position, zoom, zoom-gesture lock,
-favorite state, and page bookmarks. Layout and direction follow the global reader defaults
-until you choose a per-title setting. The layout control and reading-direction dialog both
-offer “Use global default” to restore inheritance. An explicit per-title Auto direction
-still follows publication metadata even if the global default is right-to-left.
+favorite state, and page bookmarks. Reading direction follows the global setting until
+you choose a direction for that title. **Use global default** restores inheritance.
+An explicit **Auto** direction follows publication metadata even if the global default
+is right-to-left.
 
-Reader Options provides a global default zoom for titles without remembered view state, and for all
-titles when per-title zoom memory is disabled. Opening precedence is remembered per-title zoom,
-then the configured global default, then the built-in Fit width fallback. Continuous scroll starts
-fitted to width when no per-title zoom is restored.
-Reader Options also provides a default layout (single page, spread, or continuous) and
-default direction (Auto, left-to-right, or right-to-left). Changing either affects titles
-that still use the global default. Titles read before this update retain their previous
-saved layout; unopened titles follow the new default.
+In Single page or Spread, open the zoom menu and choose **Series default** to set
+**Fit width** or **Fit page**. This also applies the fit to the current issue. Choose
+**Use global default** to clear the series choice. Pinching, Actual size and the
+top-level zoom commands affect only the current issue.
+
+When opening a paged issue, the reader uses its remembered zoom if **Remember zoom per
+title** is on. Otherwise it uses the series choice, then the global zoom in Reader Options,
+then Fit width. Continuous scroll starts fitted to width when no zoom is restored.
+
+When you open an issue or cross into it from another issue, its own layout takes priority,
+followed by the series default and then the global layout. If the destination uses a paged
+layout, moving forward opens the first page and moving backward opens the last page or spread.
 
 Reading position and read status are separate. Use a title's menu to mark it read or
 unread without moving its saved page. A series menu can mark every currently imported
@@ -205,12 +222,14 @@ its last page or previewing it does not mark it read.
 | Double tap | Zoom in or return to Fit width |
 | Center tap | Show or hide reader controls |
 | Bottom reading-layout control | Choose single-page, two-page spread, or continuous mode |
-| Fit/zoom control | Select fit or zoom and lock or unlock touch zoom |
-| Page slider | Preview pages while dragging and open on release |
-| Page counter | Browse nearby thumbnails without leaving the current page |
+| Fit/zoom control | Select fit or zoom, or toggle **Lock zoom gestures** |
+| Drag the page slider | Preview pages and open on release |
+| Tap the slider or page counter | Browse pages without leaving your current position |
 
-Tap the page counter to open the visual page picker. Use the slider or tap a thumbnail, then
-tap **Go** to open that page. **Type page number** opens the number field. Tap **Go** there to jump.
+In the page picker, drag the slider or tap a nearby thumbnail to change the selection.
+Tap the large preview or the selected thumbnail to open that page. Tap outside or press
+Back to cancel. For an exact page, choose **Type page number**, enter the number and tap **Go**.
+Very tall strips show their upper portion in the large preview.
 
 The reader toolbar has a ribbon icon for the current page's bookmark and a separate star for the
 current comic's favorite state. They toggle independently and follow the active issue during series

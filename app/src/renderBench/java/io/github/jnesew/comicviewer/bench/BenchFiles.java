@@ -19,13 +19,18 @@ final class BenchFiles {
     private final Context context;
     final File directory;
     private int events;
-    BenchFiles(Context context, String suite, String osLabel) throws Exception {
+    BenchFiles(Context context, String suite, String osLabel, long batch, int stage, int stages) throws Exception {
         this.context = context;
         directory = new File(context.getFilesDir(), "bench-runs/" + System.currentTimeMillis());
         if (!directory.mkdirs()) throw new IOException("Cannot create run directory");
         JSONObject meta = new JSONObject();
         meta.put("schema", 2); meta.put("protocol", BenchPlan.PROTOCOL);
         meta.put("suite", suite); meta.put("source", BuildConfig.BENCH_SOURCE);
+        if (new BenchPlan(suite).comparison()) {
+            meta.put("origin_renderer", OriginRunner.REVISION);
+            meta.put("comparison_scope", "Pinned render package vs working renderer, shared document and benchmark code");
+        }
+        meta.put("batch", batch); meta.put("stage", stage); meta.put("stage_count", stages);
         meta.put("render_core", "session-pixels-1");
         meta.put("render_core_features", "shared frame planning; resolution hysteresis; prioritized coarse coverage");
         meta.put("memory_accounting", "Optional pending retains its original meaning; visible pending and total session pixel peaks are separate. Pixel limit excludes a fixed preview allowance and codec/GPU internals.");
@@ -34,7 +39,7 @@ final class BenchFiles {
         meta.put("session_reuse", new BenchPlan(suite).sustained());
         meta.put("frame_attribution", "intended_vsync_timestamp; bounded 8192 frames per case; 250ms drain grace");
         meta.put("readiness_poll_ms", 16); meta.put("action_window_settle_ms", new BenchPlan(suite).shortRun() ? 60 : 180);
-        meta.put("warmup", "One initial baseline viewport per fixture/mode; repeat -1, excluded from comparisons");
+        meta.put("warmup", new BenchPlan(suite).comparison() ? "Both renderers per fixture/mode, repeat -1" : "One initial baseline viewport per fixture/mode; repeat -1, excluded from comparisons");
         meta.put("package", context.getPackageName());
         android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
         meta.put("version", info.versionName); meta.put("version_code", info.versionCode);
@@ -54,6 +59,7 @@ final class BenchFiles {
         meta.put("fixture_manifest", new JSONObject(new String(readAsset(context, "manifest.json"), StandardCharsets.UTF_8)));
         meta.put("limits", "Protocol 2 changes measurement windows/scroll settling. Fresh sessions except sustained suite; not kernel-cache cold. Exact gaps may have fallback. Frame phases overlap and do not identify an upload bottleneck alone. No full GPU/process PSS or energy measurement; synthetic local files, not a provider benchmark.");
         write("run.json", meta.toString(2));
+        write("state.json", new JSONObject().put("status", "preparing").toString());
         write("cases.jsonl", ""); write("events.jsonl", ""); write("actions.jsonl", ""); write("checkpoints.jsonl", "");
     }
     void write(String name, String data) throws IOException {
@@ -72,6 +78,23 @@ final class BenchFiles {
             out.write((value.toString() + "\n").getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
         }
+    }
+    static JSONObject environment(Context context) throws Exception {
+        JSONObject out = memory(context);
+        android.content.Intent battery = context.registerReceiver(null,
+                new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+        if (battery != null) {
+            if (battery.hasExtra(android.os.BatteryManager.EXTRA_TEMPERATURE))
+                out.put("battery_celsius", battery.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0);
+            out.put("plugged", battery.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, -1));
+        }
+        for (String name : new String[]{"gc-count", "gc-time", "blocking-gc-count", "bytes-allocated", "bytes-freed"}) {
+            try {
+                String value = Debug.getRuntimeStat("art.gc." + name);
+                if (value != null) out.put(name, Long.parseLong(value));
+            } catch (RuntimeException ignored) { /* Unavailable ART counter. */ }
+        }
+        return out;
     }
     static JSONObject memory(Context context) throws Exception {
         JSONObject out = new JSONObject();
@@ -125,25 +148,41 @@ final class BenchFiles {
         for (byte value : bytes) out.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
         return out.toString();
     }
-    static void export(Context context, File run, OutputStream destination, boolean fixtures) throws Exception {
+    static void export(Context context, File[] runs, OutputStream destination, boolean fixtures) throws Exception {
         try (ZipOutputStream zip = new ZipOutputStream(destination)) {
             if (fixtures) {
                 for (String name : context.getAssets().list("bench")) {
                     zip.putNextEntry(new ZipEntry(name)); zip.write(readAsset(context, name)); zip.closeEntry();
                 }
             } else {
-                for (String name : new String[]{"run.json", "cases.jsonl", "events.jsonl", "actions.jsonl", "checkpoints.jsonl", "summary.txt", "results.csv", "state.json"}) {
-                    File file = new File(run, name);
-                    if (!file.isFile()) continue;
-                    zip.putNextEntry(new ZipEntry(name)); Files.copy(file.toPath(), zip); zip.closeEntry();
-                }
+                exportRuns(runs, zip);
             }
         }
     }
-    static File latest(Context context) {
-        File[] dirs = new File(context.getFilesDir(), "bench-runs").listFiles(File::isDirectory);
-        if (dirs == null || dirs.length == 0) return null;
+
+    static void exportRuns(File[] runs, ZipOutputStream zip) throws IOException {
+        for (File run : runs) {
+            String prefix = "runs/" + run.getName() + "/";
+            java.util.List<String> names = new java.util.ArrayList<>(java.util.List.of("run.json",
+                    "cases.jsonl", "events.jsonl", "actions.jsonl", "checkpoints.jsonl", "results.csv",
+                    "summary.txt", "state.json"));
+            // Four workloads, one warmup each and three arms in two passes.
+            for (int i = 1; i <= 28; i++) names.add("trace-" + i + ".bin");
+            for (String name : names) {
+                File file = new File(run, name);
+                if (!file.isFile()) continue;
+                zip.putNextEntry(new ZipEntry(prefix + name));
+                Files.copy(file.toPath(), zip);
+                zip.closeEntry();
+            }
+        }
+    }
+
+    static File[] savedRuns(File root) {
+        File[] dirs = new File(root, "bench-runs").listFiles(file -> file.isDirectory()
+                && file.getName().matches("[0-9]+") && new File(file, "run.json").isFile());
+        if (dirs == null) return new File[0];
         java.util.Arrays.sort(dirs, java.util.Comparator.comparing(File::getName));
-        return dirs[dirs.length - 1];
+        return dirs;
     }
 }

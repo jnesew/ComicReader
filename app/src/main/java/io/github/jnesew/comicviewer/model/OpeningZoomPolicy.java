@@ -16,21 +16,18 @@ public final class OpeningZoomPolicy {
         return APP_DEFAULT;
     }
 
-    public static OpeningZoom resolve(
-            boolean rememberPerTitle,
-            boolean hasRememberedPerTitle,
-            String perTitleMode,
-            float perTitleZoom,
-            String globalDefault) {
-        if (rememberPerTitle && hasRememberedPerTitle &&
-                isRememberedMode(perTitleMode) &&
-                Float.isFinite(perTitleZoom) && perTitleZoom > 0f) {
-            return new OpeningZoom(perTitleMode, perTitleZoom);
-        }
+    public static String defaultMode(ReadingProgress issue, String globalDefault) {
+        String series = issue.seriesId > 0 ? normalizeGlobalDefault(issue.seriesZoom) : APP_DEFAULT;
+        if (!series.isEmpty()) return series;
+        return FIT_PAGE.equals(globalDefault) ? FIT_PAGE : FIT_WIDTH;
+    }
 
-        String normalizedDefault = normalizeGlobalDefault(globalDefault);
-        String mode = APP_DEFAULT.equals(normalizedDefault) ? FIT_WIDTH : normalizedDefault;
-        return new OpeningZoom(mode, 1f);
+    public static OpeningZoom resolve(ReadingProgress issue, boolean rememberPerTitle, String globalDefault) {
+        if (rememberPerTitle && issue.lastOpened > 0 && isRememberedMode(issue.zoomMode)
+                && Float.isFinite(issue.zoom) && issue.zoom > 0f) {
+            return new OpeningZoom(issue.zoomMode, issue.zoom);
+        }
+        return new OpeningZoom(defaultMode(issue, globalDefault), 1f);
     }
 
     private static boolean isRememberedMode(String mode) {

@@ -31,20 +31,31 @@ public final class BufferingPolicy {
     public static boolean hasMemoryRoom(long heapBytes, long availableHeapBytes,
             long nativeAllocatedBytes, long totalMemoryBytes, long availableMemoryBytes,
             long systemThresholdBytes, boolean lowMemory, boolean lowRam) {
-        if (lowMemory || lowRam || heapBytes <= 0L || totalMemoryBytes <= 0L ||
-                availableHeapBytes < Math.max(16L * MIB, heapBytes / 10L)) return false;
+        return headroomBytes(heapBytes, availableHeapBytes, nativeAllocatedBytes, totalMemoryBytes,
+                availableMemoryBytes, systemThresholdBytes, lowMemory, lowRam) >= 0;
+    }
+
+    static final long PRESSURE = Long.MIN_VALUE;
+
+    /** Bytes available to optional work. A negative balance measures the native deficit.
+     * System pressure, missing samples and exhausted Java headroom require a full trim. */
+    static long headroomBytes(long heapBytes, long availableHeapBytes,
+            long nativeAllocatedBytes, long totalMemoryBytes, long availableMemoryBytes,
+            long systemThresholdBytes, boolean lowMemory, boolean lowRam) {
+        if (nativeAllocatedBytes < 0 || lowMemory || lowRam || heapBytes <= 0L || totalMemoryBytes <= 0L ||
+                availableHeapBytes < Math.max(16L * MIB, heapBytes / 10L)) return PRESSURE;
         long systemReserve = Math.max(0L, systemThresholdBytes) +
                 Math.max(256L * MIB, totalMemoryBytes / 20L);
-        if (availableMemoryBytes < systemReserve) return false;
+        if (availableMemoryBytes < systemReserve) return PRESSURE;
         long javaUsed = Math.max(0L, heapBytes - availableHeapBytes);
         // Pixel reservations cover backing/output allocations. Keep additional codec headroom
         // proportional to the largest backing allowed by this session, including on small heaps.
         long allocationCeiling = Math.min(512L * MIB,
                 Math.min(heapBytes, totalMemoryBytes / 8L));
         long decodeReserve = backingBytesPerDocument(heapBytes) + 8L * MIB;
-        return nativeAllocatedBytes >= 0L && allocationCeiling >= decodeReserve &&
-                javaUsed <= allocationCeiling - decodeReserve &&
-                nativeAllocatedBytes <= allocationCeiling - decodeReserve - javaUsed;
+        long nativeLimit = allocationCeiling - decodeReserve - javaUsed;
+        if (nativeLimit < 0) return PRESSURE;
+        return Math.min(availableMemoryBytes - systemReserve, nativeLimit - nativeAllocatedBytes);
     }
 
     public static String normalize(String value) {
@@ -98,12 +109,5 @@ public final class BufferingPolicy {
                 Math.max(16L * MIB, heapBytes / 10L));
         long target = HIGH.equals(normalize(value)) ? 48L * MIB : 24L * MIB;
         return Math.max(0L, Math.min(target, room));
-    }
-
-    /** Work becoming visible always sorts ahead of queued speculative work. */
-    public static int compareTasks(boolean firstSpeculative, long firstOrder,
-            boolean secondSpeculative, long secondOrder) {
-        if (firstSpeculative != secondSpeculative) return firstSpeculative ? 1 : -1;
-        return Long.compare(firstOrder, secondOrder);
     }
 }

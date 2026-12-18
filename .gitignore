@@ -37,6 +37,7 @@ out/
 *.keystore
 *.p12
 *.pfx
+*.lineage
 *.pem
 *.key
 keystore.properties

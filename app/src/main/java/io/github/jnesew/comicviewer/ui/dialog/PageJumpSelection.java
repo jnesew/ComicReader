@@ -1,6 +1,6 @@
 package io.github.jnesew.comicviewer.ui.dialog;
 
-/** Local, physical-page selection for one sheet. Only its explicit Go action reads the result. */
+/** Transient physical-page selection shared by scrubbing and explicit page jumps. */
 final class PageJumpSelection {
     static final int MAX_THUMBNAILS = 5;
 

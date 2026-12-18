@@ -1,5 +1,10 @@
 <resources>
     <string name="bench_app_name">PComics Render Bench</string>
+    <string name="bench_round3">Kierros 3 · kokeet</string>
+    <string name="bench_comparison">Kierros 3 · origin ja kokeet</string>
+    <string name="bench_experiments">Kokeet · kolme erillistä vertailua</string>
+    <string name="bench_comprehensive">Kattava testi · sisältää kierroksen 3</string>
+    <string name="bench_diagnostics">Diagnostiikka · puuttuvat kuvalaatat ja välimuistin toiminta</string>
     <string name="bench_scrolling">Nopea vieritys: puuttuvat ruudut ja ennakkovalmistelu</string>
     <string name="bench_candidate">Lukijavertailu: priorisointi ja rajattu uudelleenkäyttö</string>
     <string name="bench_candidate_sustained">Lukijavertailu: pitkäkestoiset istunnot</string>
@@ -10,13 +15,13 @@
     <string name="bench_quick">Pikavertailu (noin 3–5 minuuttia)</string>
     <string name="bench_full">Yksittäiset muutokset (noin 10–20 minuuttia)</string>
     <string name="bench_soak">Toistettu vertailu (noin 8–15 minuuttia)</string>
-    <string name="bench_smoke">Toimivuustarkistus</string>
+    <string name="bench_case">%1$s%2$s</string>
     <string name="bench_run">Aloita vertailu</string>
     <string name="bench_stop">Pysäytä</string>
-    <string name="bench_export">Vie tulokset ZIP-tiedostona</string>
+    <string name="bench_export">Vie kaikki tulokset ZIP-tiedostona (%1$d)</string>
     <string name="bench_fixtures">Vie synteettiset sarjakuvat ZIP-tiedostona</string>
     <string name="bench_os_hint">Käyttöjärjestelmän jakelu (valinnainen)</string>
-    <string name="bench_ready">Valmis. Tulokset säilyvät laitteella, kunnes viet ne.</string>
+    <string name="bench_ready">Kierroksen 3 testit ajetaan kahdesti vastakkaisessa järjestyksessä. Vie kaikki tulokset viimeisen osion jälkeen.</string>
     <string name="bench_running">Valmistelu / testi: %1$s</string>
     <string name="bench_finished">Testi päättyi. %1$s</string>
     <string name="bench_incomplete">Edellinen testi on voinut keskeytyä. Vientiin sisältyy viimeisin tallennettu tarkistuspiste.</string>

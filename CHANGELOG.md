@@ -2,6 +2,38 @@
 
 All notable public changes to PComics for Android are recorded here.
 
+## 1.8.0 - 2026-12-18
+
+### Reading and navigation
+
+- Set a default layout for a series, choose an exception directly from the
+  layout menu, or return an issue to the series default.
+- Choose Fit width or Fit page for a series in the zoom menu. Other issues
+  keep their remembered zoom. The tap hint appears only when a tap opens the page.
+- Share one page picker between the page counter, slider and **Jump to page**.
+  Drag and release to jump, or tap to browse without changing reading progress.
+- Enlarge the selected preview, show the top of tall strips and keep the
+  selection when rotating the screen.
+- Make layout and zoom menus easier to find, show the zoom lock state and
+  remove duplicate bookmark and favorite notifications.
+- Move page buffering to **Reader options → Advanced settings** and retain
+  existing preferences.
+
+### Library and rendering
+
+- Fix issue covers that kept their old size after a cover-size change inside a series.
+- Prioritize uncovered areas, reuse page indexes and reduce repeated tile planning.
+- Let relevant tile work continue while scrolling through tall strips. Keep
+  the first skipped page available during single-page jumps when memory permits.
+
+### Developer tools
+
+- Compare a pinned renderer and the current renderer in one Render Bench APK.
+  Add mixed-size fixtures, gap and cache diagnostics, and export saved runs together.
+- Add hybrid APK signing for Android 17 and later while retaining the original
+  signer for earlier versions. Verify both rotation histories and reuse the
+  tested APK for prerelease and final distribution.
+
 ## 1.7.1 - 2026-12-09
 
 - Fix the Android series scrolling test so the fixture overflows on wider layouts.

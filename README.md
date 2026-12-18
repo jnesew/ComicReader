@@ -17,6 +17,8 @@ Android 8.0–16 · English and Finnish · [MIT License](LICENSE)
 - Single-page, two-page spread, and continuous reading, with zoom and reading-direction controls.
   In Single page mode, enable **Split wide pages** in the layout menu to read wide images
   one half at a time in the title’s reading direction. Page numbers and bookmarks stay the same.
+- Series defaults for layout and page fit, with separate choices for individual issues.
+- A page slider with enlarged previews, nearby thumbnails and numeric page entry.
 - Searchable library with multiple folders, series overviews, Continue, and favorites.
 - ComicInfo descriptions, creator credits, and publication details in the library and reader.
 - Saved reading positions, bookmarks, and read/unread tracking across series.

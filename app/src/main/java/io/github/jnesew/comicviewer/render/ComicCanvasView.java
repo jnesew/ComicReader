@@ -100,6 +100,7 @@ public final class ComicCanvasView extends View {
     private RenderTuning renderTuning = RenderTuning.READER;
     private RenderMetrics renderMetrics;
     private int travelDirection = 1;
+    private double lastCoverageScroll = Double.NaN;
     private double lastPrefetchScroll;
     private final java.util.Set<TileRenderer> prefetchOwners = new java.util.HashSet<>();
     private final java.util.Set<TileRenderer> visibleOwners = new java.util.HashSet<>();
@@ -175,12 +176,14 @@ public final class ComicCanvasView extends View {
 
     public void setDocument(TileRenderer renderer, List<PageInfo> pages, ReadingProgress progress,
             boolean splitWidePages, boolean openAtEnd) {
+        scroller.forceFinished(true);
         this.splitWidePages = splitWidePages;
         secondHalf = openAtEnd;
         splitCrop = null;
         updatePrefetchOwners(Collections.emptySet());
         updateVisibleOwners(Collections.emptySet());
         travelDirection = 1;
+        lastCoverageScroll = Double.NaN;
         this.renderer = renderer;
         this.pages = pages;
         this.page = clamp(progress.page, 0, Math.max(0, pages.size() - 1));
@@ -329,6 +332,11 @@ public final class ComicCanvasView extends View {
         int issue = issueFor(page);
         return issue >= 0 && documentScroll <= continuousLayout.top(
                 pageMap.start(issue)) + 1f;
+    }
+
+    /** Traversal order comes from the displayed page map even in right-to-left reading. */
+    public boolean crossedBackwardFrom(String previousKey) {
+        return continuous && pageMap.globalPageFor(previousKey, 0, page) > page;
     }
 
     public String continuousDocumentKey() {
@@ -517,12 +525,15 @@ public final class ComicCanvasView extends View {
     private void showPage(int targetPage, float restoreRatio, boolean secondHalf) {
         if (pages.isEmpty()) return;
         this.secondHalf = secondHalf;
-        if (targetPage != page()) travelDirection = targetPage > page() ? 1 : -1;
-        if (renderer != null) renderer.cancelPrefetch();
-        page = continuous
-                ? globalPageFor(continuousDocumentKey(), targetPage)
+        int currentPage = page();
+        if (targetPage != currentPage) travelDirection = targetPage > currentPage ? 1 : -1;
+        int target = continuous ? globalPageFor(continuousDocumentKey(), targetPage)
                 : clamp(targetPage, 0, pages.size() - 1);
-        if (spread) page = spreadLayout.anchorFor(page);
+        if (renderer != null) {
+            if (!continuous && !spread && !usesWidePageSplit()) renderer.pageTurn(page, target);
+            else renderer.cancelPrefetch();
+        }
+        page = spread ? spreadLayout.anchorFor(target) : target;
         pageRatio = clamp(restoreRatio, 0f, 1f);
         scroller.forceFinished(true);
         if (continuous) {
@@ -672,32 +683,8 @@ public final class ComicCanvasView extends View {
         if (renderTuning.byteLookahead) { prefetchPagedCandidates(); return; }
         int next = navigationTarget(1);
         if (next == page || next < 0 || next >= pages.size()) return;
-        boolean nextSpread = spread && spreadLayout.endFor(next) > next;
-        float sourceHeight = nextSpread
-                ? Math.max(pages.get(next).height,
-                        pages.get(spreadLayout.endFor(next)).height)
-                : pages.get(next).height;
-        int left = nextSpread ? spreadLayout.leftPage(next, rightToLeft) : next;
-        int right = nextSpread ? spreadLayout.rightPage(next, rightToLeft) : next;
-        float leftWidth = nextSpread ? normalizedPageWidth(left, sourceHeight)
-                : pages.get(next).width;
-        float rightWidth = nextSpread ? normalizedPageWidth(right, sourceHeight) : 0f;
-        float widthGap = nextSpread ? pageGap : 0f;
-        float scale = Math.max(1f, getWidth() - widthGap) / (leftWidth + rightWidth);
-        if (FIT_PAGE.equals(zoomMode)) scale = Math.min(scale, getHeight() / sourceHeight);
-        if (MANUAL.equals(zoomMode)) scale *= clamp(zoom, .1f, 12f);
         ArrayList<TileRenderer.PageRequest> requests = new ArrayList<>();
-        int count = BufferingPolicy.HIGH.equals(bufferingLevel) && nextSpread ? 2 : 1;
-        for (int offset = 0; offset < count; offset++) {
-            int target = offset == 0 ? next : spreadLayout.endFor(next);
-            float displayedWidth = nextSpread
-                    ? normalizedPageWidth(target, sourceHeight) * scale
-                    : pages.get(target).width * scale;
-            float x = target == right && nextSpread ? leftWidth * scale + widthGap : 0f;
-            RectF future = new RectF(x, 0f, x + displayedWidth, sourceHeight * scale);
-            requests.add(new TileRenderer.PageRequest(target, future,
-                    new RectF(0f, 0f, getWidth(), getHeight())));
-        }
+        projectPagedFrame(requests, next, 0, false, BufferingPolicy.HIGH.equals(bufferingLevel));
         renderer.prefetchPages(requests,
                 (((long) page) << 32) ^ Float.floatToIntBits(zoom) ^
                         (((long) getWidth()) << 16) ^ getHeight() ^
@@ -709,52 +696,57 @@ public final class ComicCanvasView extends View {
     private void prefetchPagedCandidates() {
         ArrayList<TileRenderer.PageRequest> requests = new ArrayList<>();
         int target = page;
+        // Probe only. After a reverse jump to the beginning there is just
+        // one possible in-document turn. Never change the navigation direction.
+        int direction = !spread && page == 0 &&
+                renderTuning.turnExperiment == RenderTuning.TurnExperiment.PREDICT_AT_START
+                ? 1 : travelDirection;
         int frames = renderTuning.prioritized ? 1 : 6;
         for (int frame = 0; frame < frames; frame++) {
-            int next = spread ? spreadLayout.adjacentAnchor(target, travelDirection)
-                    : clamp(target + travelDirection, 0, pages.size() - 1);
+            int next = spread ? spreadLayout.adjacentAnchor(target, direction)
+                    : clamp(target + direction, 0, pages.size() - 1);
             if (next == target) break;
             target = next;
-            int end = spread ? spreadLayout.endFor(target) : target;
-            float sourceHeight = Math.max(pages.get(target).height, pages.get(end).height);
-            int left = spread ? spreadLayout.leftPage(target, rightToLeft) : target;
-            int right = spread ? spreadLayout.rightPage(target, rightToLeft) : target;
-            float lw = normalizedPageWidth(left, sourceHeight);
-            float rw = end == target ? 0 : normalizedPageWidth(right, sourceHeight);
-            float gap = end == target ? 0 : pageGap;
-            float scale = Math.max(1, getWidth() - gap) / (lw + rw);
-            if (FIT_PAGE.equals(zoomMode)) scale = Math.min(scale, getHeight() / sourceHeight);
-            if (MANUAL.equals(zoomMode)) scale *= clamp(zoom, .1f, 12f);
-            float frameHeight = sourceHeight * scale;
-            float originX = renderTuning.prioritized ? (getWidth() - ((lw + rw) * scale + gap)) / 2f : 0f;
-            float originY = renderTuning.prioritized && !FIT_WIDTH.equals(zoomMode) && frameHeight < getHeight()
-                    ? (getHeight() - frameHeight) / 2f : 0f;
-            for (int index = target; index <= end; index++) {
-                float x = originX + (index == right && end != target ? lw * scale + gap : 0);
-                float width = normalizedPageWidth(index, sourceHeight) * scale;
-                requests.add(new TileRenderer.PageRequest(index,
-                        new RectF(x, originY, x + width, originY + frameHeight),
-                        new RectF(0, 0, getWidth(), getHeight()), frame));
-            }
+            projectPagedFrame(requests, target, frame, renderTuning.prioritized, true);
         }
         long signature = (((long) page) << 32) ^ Float.floatToIntBits(zoom) ^
-                (((long) getWidth()) << 16) ^ getHeight() ^ (travelDirection < 0 ? 0x191L : 0) ^
+                (((long) getWidth()) << 16) ^ getHeight() ^ (direction < 0 ? 0x191L : 0) ^
                 (rightToLeft ? 0x512L : 0) ^ (spread ? 0x924L : 0) ^ zoomMode.hashCode();
-        if (requests.isEmpty()) renderer.cancelPrefetch();
+        if (requests.isEmpty()) renderer.cancelPlan();
         else renderer.prefetchPages(requests, signature, BufferingPolicy.queuedTiles(bufferingLevel));
+    }
+
+    private void projectPagedFrame(List<TileRenderer.PageRequest> requests, int target,
+            int frame, boolean centered, boolean bothPages) {
+        int end = spread ? spreadLayout.endFor(target) : target;
+        float height = Math.max(pages.get(target).height, pages.get(end).height);
+        int left = spread ? spreadLayout.leftPage(target, rightToLeft) : target;
+        int right = spread ? spreadLayout.rightPage(target, rightToLeft) : target;
+        float leftWidth = end == target ? pages.get(target).width : normalizedPageWidth(left, height);
+        float rightWidth = end == target ? 0 : normalizedPageWidth(right, height);
+        float gap = end == target ? 0 : pageGap;
+        float scale = pagedScale(leftWidth + rightWidth, height, gap);
+        float x = centered ? (getWidth() - ((leftWidth + rightWidth) * scale + gap)) / 2f : 0f;
+        float y = centered ? initialPagedY(height * scale, 0f) : 0f;
+        RectF viewport = new RectF(0, 0, getWidth(), getHeight());
+        for (int index = target; index <= (bothPages ? end : target); index++) {
+            boolean onRight = index == right && end != target;
+            float origin = x + (onRight ? leftWidth * scale + gap : 0f);
+            float width = (onRight ? rightWidth : leftWidth) * scale;
+            requests.add(new TileRenderer.PageRequest(index,
+                    new RectF(origin, y, origin + width, y + height * scale), viewport, frame));
+        }
     }
 
     private void drawContinuous(Canvas canvas) {
         if (continuousLayout.size() == 0) return;
         // Intersecting tiles already extend beyond the viewport to their grid edges.
         // Avoid spending the visible-frame budget on extra offscreen raster/PDF tiles.
-        float prefetch = 0f;
-        int first = continuousLayout.pageAt(Math.max(0f, documentScroll - prefetch));
-        int last = continuousLayout.pageAt(Math.min(
-                continuousLayout.documentHeight(), documentScroll + getHeight() + prefetch));
+        int first = continuousLayout.pageAt(documentScroll);
+        int last = continuousLayout.pageAt(documentScroll + getHeight());
         float pageWidth = contentWidth() * continuousZoom;
         float x = (getWidth() - pageWidth) / 2f + continuousPanX;
-        clip.set(0f, -prefetch, getWidth(), getHeight() + prefetch);
+        clip.set(0f, 0f, getWidth(), getHeight());
         drawContinuousLabels(canvas, first, last);
         java.util.Map<TileRenderer, List<TileRenderer.PageRequest>> requests =
                 new java.util.LinkedHashMap<>();
@@ -763,25 +755,44 @@ public final class ComicCanvasView extends View {
             destination.set(x, top, x + pageWidth, top + continuousLayout.height(index));
             TileRenderer pageRenderer = rendererForPage(index);
             if (pageRenderer != null) {
-                // PDF pages use viewport-only requests even beside a raster issue.
-                RectF pageClip = pageRenderer.usesRenderedTiles()
-                        ? new RectF(0f, 0f, getWidth(), getHeight()) : clip;
                 requests.computeIfAbsent(pageRenderer, key -> new ArrayList<>()).add(
                         new TileRenderer.PageRequest(
                         index < pageMap.size() ? pageMap.localPageFor(index) : index,
                         destination,
-                        pageClip));
+                        clip));
             }
         }
         updateVisibleOwners(requests.keySet());
-        TileRenderer.drawFrame(canvas, requests);
-        prefetchContinuous();
+        boolean fastMotion = false;
+        TileRenderer incoming = null;
+        boolean holdPrefetch = false;
+        RenderTuning.Experiment experiment = renderTuning.experiment;
+        if (experiment == RenderTuning.Experiment.COVERAGE || experiment == RenderTuning.Experiment.TRANSITION
+                || experiment == RenderTuning.Experiment.BOUNDARY) {
+            double delta = documentScroll - lastCoverageScroll;
+            lastCoverageScroll = documentScroll;
+            fastMotion = Math.abs(delta) > getHeight() / 24.0;
+            if (fastMotion && experiment == RenderTuning.Experiment.TRANSITION && requests.size() > 1)
+                incoming = rendererForPage(delta > 0 ? last : first);
+            if (fastMotion && experiment == RenderTuning.Experiment.BOUNDARY) {
+                int edge = delta > 0 ? last : first;
+                double distance = delta > 0
+                        ? continuousLayout.top(edge) + continuousLayout.height(edge) - documentScroll - getHeight()
+                        : documentScroll - continuousLayout.top(edge);
+                holdPrefetch = (delta > 0 ? edge + 1 < continuousLayout.size() : edge > 0)
+                        && distance <= getHeight() * .5;
+                // Re-evaluate the hold even if this was the last motion event.
+                if (holdPrefetch) postInvalidateOnAnimation();
+            }
+        }
+        TileRenderer.drawFrame(canvas, requests, fastMotion, incoming);
+        prefetchContinuous(holdPrefetch);
     }
 
-    private void prefetchContinuous() {
+    private void prefetchContinuous(boolean holdPrefetch) {
         int ahead = BufferingPolicy.lookaheadViewports(bufferingLevel);
         if (ahead == 0) return;
-        if (renderTuning.byteLookahead || renderTuning.prioritized) { prefetchContinuousCandidates(); return; }
+        if (renderTuning.byteLookahead || renderTuning.prioritized) { prefetchContinuousCandidates(holdPrefetch); return; }
         float height = getHeight();
         double end = Math.min(continuousLayout.documentHeight(),
                 documentScroll + height * (1f + ahead));
@@ -809,7 +820,7 @@ public final class ComicCanvasView extends View {
         }
     }
 
-    private void prefetchContinuousCandidates() {
+    private void prefetchContinuousCandidates(boolean holdPrefetch) {
         float height = getHeight();
         if (Math.abs(documentScroll - lastPrefetchScroll) > height * .1) {
             travelDirection = documentScroll > lastPrefetchScroll ? 1 : -1;
@@ -822,8 +833,9 @@ public final class ComicCanvasView extends View {
         int frames = renderTuning.prioritized ? BufferingPolicy.lookaheadViewports(bufferingLevel) : 6;
         // Tall pages and PDFs prepare one approaching band within the shared allowance.
         TileRenderer current = rendererForPage(page);
-        if (renderTuning.prioritized && (continuousLayout.height(page) > height * 3f ||
-                (current != null && current.usesRenderedTiles()))) frames = 1;
+        boolean tall = continuousLayout.height(page) > height * 3f;
+        boolean rendered = current != null && current.usesRenderedTiles();
+        if (renderTuning.prioritized && (tall || rendered)) frames = 1;
         for (int frame = 0; frame < frames && examined < 128; frame++) {
             double start = travelDirection > 0 ? documentScroll + height * (1 + frame)
                     : documentScroll - height * (1 + frame);
@@ -851,13 +863,22 @@ public final class ComicCanvasView extends View {
         long signature = (((long) (documentScroll / Math.max(1, height / 2))) << 32) ^
                 Float.floatToIntBits(continuousZoom) ^ (((long) getWidth()) << 16) ^ pageMap.size() ^
                 (travelDirection < 0 ? 0x191L : 0) ^ Float.floatToIntBits(continuousPanX) ^ getHeight();
-        if (renderTuning.prioritized) updatePrefetchOwners(nearby.keySet());
+        if (renderTuning.prioritized) {
+            updatePrefetchOwners(nearby.keySet());
+            if (renderTuning.experiment == RenderTuning.Experiment.BOUNDARY) {
+                for (TileRenderer owner : nearby.keySet()) owner.holdPrefetch(holdPrefetch);
+            }
+            TileRenderer.prefetchFrames(nearby, signature, BufferingPolicy.queuedTiles(bufferingLevel),
+                    tall && !rendered ? current : null);
+            return;
+        }
         for (java.util.Map.Entry<TileRenderer, List<TileRenderer.PageRequest>> item : nearby.entrySet()) {
             item.getKey().prefetchPages(item.getValue(), signature, BufferingPolicy.queuedTiles(bufferingLevel));
         }
     }
 
     private void updatePrefetchOwners(java.util.Set<TileRenderer> active) {
+        if (prefetchOwners.equals(active)) return;
         for (TileRenderer owner : prefetchOwners) {
             if (!active.contains(owner)) owner.cancelPrefetch();
         }
@@ -866,6 +887,7 @@ public final class ComicCanvasView extends View {
     }
 
     private void updateVisibleOwners(java.util.Set<TileRenderer> active) {
+        if (visibleOwners.equals(active)) return;
         for (TileRenderer owner : visibleOwners) {
             if (!active.contains(owner)) owner.clearVisibleRequests();
         }
@@ -985,28 +1007,24 @@ public final class ComicCanvasView extends View {
             }
         }
         if (pages.isEmpty() || getWidth() <= 0 || getHeight() <= 0) return;
-        if (FIT_PAGE.equals(zoomMode)) {
-            singleScale = Math.min(fitWidthScale(),
-                    (float) getHeight() / pagedSourceHeight());
-        } else if (MANUAL.equals(zoomMode)) {
-            singleScale = fitWidthScale() * clamp(zoom, 0.1f, 12f);
-        } else {
-            singleScale = fitWidthScale();
-        }
+        singleScale = pagedScale(pagedSourceWidth(), pagedSourceHeight(), pagedScreenGap());
         centerPagedOnRatio(restoreRatio);
     }
 
+    private float pagedScale(float width, float height, float gap) {
+        float fit = Math.max(1f, getWidth() - gap) / width;
+        if (FIT_PAGE.equals(zoomMode)) return Math.min(fit, getHeight() / height);
+        return MANUAL.equals(zoomMode) ? fit * clamp(zoom, 0.1f, 12f) : fit;
+    }
+
+    private float initialPagedY(float height, float ratio) {
+        if (height > getHeight()) return -clamp(ratio, 0f, 1f) * (height - getHeight());
+        return FIT_WIDTH.equals(zoomMode) ? 0f : (getHeight() - height) / 2f;
+    }
+
     private void centerPagedOnRatio(float restoreRatio) {
-        float width = pagedDisplayWidth(singleScale);
-        float height = pagedDisplayHeight(singleScale);
-        singleX = (getWidth() - width) / 2f;
-        if (height > getHeight()) {
-            singleY = -clamp(restoreRatio, 0f, 1f) * (height - getHeight());
-        } else if (FIT_WIDTH.equals(zoomMode)) {
-            singleY = 0f;
-        } else {
-            singleY = (getHeight() - height) / 2f;
-        }
+        singleX = (getWidth() - pagedDisplayWidth(singleScale)) / 2f;
+        singleY = initialPagedY(pagedDisplayHeight(singleScale), restoreRatio);
         clampSingleOffsets();
         pageRatio = currentSingleRatio();
     }

@@ -1,1 +1,1 @@
-Adjusted the Android series scrolling test to cover wider layouts. No change to the reader or library.
+Choose a default layout for a series and override it for individual issues. Drag the slider and release to jump, or tap it to browse larger previews without losing your place. Tall strips show their opening panels. Zoom locking is easier to find. Bookmark and favorite icons now update silently. Improved tile reuse during scrolling and page jumps, and fixed cover resizing inside a series. Page buffering is now under Advanced settings.

@@ -32,6 +32,8 @@ public final class ReadingProgress {
     public boolean available = true;
     public long seriesId = 0L;
     public String seriesTitle = "";
+    public String seriesLayout = "";
+    public String seriesZoom = "";
     public boolean seriesFavorite = false;
     public String seriesNumber = "";
     public int seriesOverride = 0;

@@ -46,29 +46,25 @@ a different certificate. Prefer a test device for instrumentation runs.
 
 ### Standard reader alongside an installed release
 
-Run `scripts/build-reader-test.sh` to build **PComics Reader Test**, the
-standard reader with the current branch's changes and a separate
-`<configured application ID>.readertest` identity. Its source-stamped APK is copied
-to `dist/`. It uses the local debug signing key with the release's R8 optimization
-and resource shrinking, is non-debuggable, and contains no benchmark runner or
-synthetic comics. It uses the same reader policy and memory limits as the regular
-release. Use Render Bench for scripted policy comparisons.
+Run `scripts/build-reader-test.sh` to build **PComics Reader Test**. The script
+copies a source-stamped APK to `dist/`. This non-debuggable build uses release
+optimization, resource shrinking and the reader's normal memory limits. It
+excludes benchmark workloads and synthetic comics. For debugging, use
+`scripts/build-reader-debug.sh` to build an unoptimized, debuggable APK.
 
-The reader test installs alongside the published reader and Render Bench, with
-independent library data, settings and document grants. Select/import comics again
-through the usual document picker. Normal reader memory limits apply; the larger
-benchmark-only allowance is not enabled. Its version name follows the reader;
-`comicViewerReaderTestVersionCode` is independent and must increase before changed
-reader-test APKs are distributed. Release/debug identities and Obtainium metadata
-remain configured by their existing settings.
+Both builds use the local debug key and the same
+`<configured application ID>.readertest` identity. They install alongside the
+published reader and Render Bench. Import comics through the
+document picker to populate the separate test library.
 
-For debugger use, `scripts/build-reader-debug.sh` builds an unoptimized,
-debuggable APK under the same test identity. Both helpers share the independent
-test version code: increase it before distributing changed contents, including
-switching build types. An update with a matching signing key and higher code
-preserves test library/settings/grants. Compare performance using optimized builds
-with the same comic, zoom, buffering setting and direction after similar warm-up;
-debug-versus-optimized impressions do not isolate rendering policy changes.
+The test builds share the reader's version name and an independent version code.
+Increase `comicViewerReaderTestVersionCode` before distributing changed APKs,
+including when switching build types. An in-place update with the same signing
+key and a higher code preserves the test library, settings and document grants.
+
+For manual comparisons, use optimized builds with the same comic, zoom,
+buffering level, reading direction and warm-up. For scripted comparisons
+with synthetic comics, use [Render Bench](RENDER_BENCH.md).
 
 ## Verification
 
@@ -97,10 +93,6 @@ an independently verified APK without overwriting an existing file.
 | `verify-reproducible-build.sh` | Two isolated builds of the committed source match |
 
 ### Android instrumentation tests
-
-For a separate, tap-to-run rendering comparison APK with bundled synthetic comics
-and user-exported results, see [Standalone rendering comparison](RENDER_BENCH.md).
-That device workflow needs no ADB and is separate from the connected suite below.
 
 Run on a connected emulator or test device:
 
@@ -133,7 +125,10 @@ with signing disabled. It writes
 Both values come from `gradle.properties`. Use `--output <new-path>` to preserve
 an earlier candidate; the output's parent directory must already exist.
 
-For signing, versioning, tags, and verified bundles, use the single procedure in
+The release manifest records the source commit and tree. The APK omits Gradle's
+embedded Git commit ID to keep the bytes stable across a commit signature change.
+With hybrid signing configured, Gradle produces an unsigned release even when
+legacy signing properties exist. For signing, versioning, tags and verified bundles, use
 [RELEASING.md](RELEASING.md). Store-listing assets and attribution are described
 in [STORE-ASSETS.md](STORE-ASSETS.md); distribution templates and fork identity are
 covered in [FORKING.md](FORKING.md).

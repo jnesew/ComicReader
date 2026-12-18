@@ -34,9 +34,10 @@ stream, and image limits, and cap known child-image sizes in aggregate at 4 GiB.
 listings are rejected before the saved page manifest is reconciled.
 
 Visible and optional tiles, sampled backing images, and admitted tile output share one reader
-session pixel allowance: half the Java heap class, bounded to 48–192 MiB. The allowance reserves
-4–12 MiB for the slider preview cache. Visible pages are planned together across issue boundaries;
-optional pixels and offscreen history are released first when visible allocations need room.
+session pixel allowance of half the Java heap class, bounded to 48–192 MiB. The allowance
+reserves 4–12 MiB for a shared cache of thumbnails and enlarged page previews. The reader
+plans visible pages together across issue boundaries and releases optional pixels and
+offscreen history first when visible allocations need room.
 Tile decoding and cleanup use one session scheduler with at most three workers and serialized
 work for each document, including retiring work that cannot be interrupted inside a platform codec.
 

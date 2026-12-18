@@ -201,21 +201,6 @@ public final class ReaderOptionsDialog {
         RadioGroup directionChoices = addChoices(options, R.string.option_default_direction,
                 directionValues, directionLabels, preferences.defaultReadingDirection());
 
-        String[] bufferingValues = {
-                BufferingPolicy.DEVICE_DEFAULT, BufferingPolicy.STANDARD,
-                BufferingPolicy.INCREASED, BufferingPolicy.HIGH
-        };
-        int[] bufferingLabels = {
-                R.string.buffering_device_default, R.string.buffering_standard,
-                R.string.buffering_increased, R.string.buffering_high
-        };
-        RadioGroup bufferingChoices = addChoices(options, R.string.option_buffering,
-                bufferingValues, bufferingLabels, preferences.bufferingChoice());
-        TextView bufferingHint = Ui.text(context,
-                context.getString(R.string.option_buffering_description), 13, Ui.textMuted(context));
-        bufferingHint.setPadding(0, 0, 0, Ui.dp(context, 6));
-        options.addView(bufferingHint);
-
         TextView backgroundColor = optionsButton(R.string.reader_background_color);
         backgroundColor.setOnClickListener(view -> showCanvasThemes());
         options.addView(backgroundColor);
@@ -224,6 +209,34 @@ public final class ReaderOptionsDialog {
         options.addView(hardwareShortcuts);
         options.addView(screen);
         options.addView(autoHide);
+
+        TextView toggle = optionsButton(R.string.option_advanced);
+        toggle.setFocusable(true);
+        options.addView(toggle);
+        LinearLayout advanced = new LinearLayout(context);
+        advanced.setOrientation(LinearLayout.VERTICAL);
+        advanced.setVisibility(View.GONE);
+        options.addView(advanced);
+        toggle.setOnClickListener(view -> {
+            boolean expand = advanced.getVisibility() != View.VISIBLE;
+            advanced.setVisibility(expand ? View.VISIBLE : View.GONE);
+            toggle.setText(expand ? R.string.option_hide_advanced : R.string.option_advanced);
+            if (expand) scroll.post(() -> scroll.smoothScrollTo(0, toggle.getTop()));
+        });
+        String[] bufferingValues = {
+                BufferingPolicy.DEVICE_DEFAULT, BufferingPolicy.STANDARD,
+                BufferingPolicy.INCREASED, BufferingPolicy.HIGH
+        };
+        int[] bufferingLabels = {
+                R.string.buffering_device_default, R.string.buffering_standard,
+                R.string.buffering_increased, R.string.buffering_high
+        };
+        RadioGroup bufferingChoices = addChoices(advanced, R.string.option_buffering,
+                bufferingValues, bufferingLabels, preferences.bufferingChoice());
+        TextView bufferingHint = Ui.text(context,
+                context.getString(R.string.option_buffering_description), 13, Ui.textMuted(context));
+        bufferingHint.setPadding(0, 0, 0, Ui.dp(context, 6));
+        advanced.addView(bufferingHint);
 
         new AlertDialog.Builder(context)
                 .setTitle(R.string.reader_options)

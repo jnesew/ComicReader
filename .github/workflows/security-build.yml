@@ -48,7 +48,7 @@ jobs:
           set -o pipefail
           test "$license_status" -eq 0
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            'platforms;android-36' 'build-tools;35.0.1'
+            'platforms;android-36' 'build-tools;35.0.1' 'build-tools;37.0.0'
 
       - name: Check source, wrapper, secrets, and tracked artifacts
         run: scripts/verify-source-security.sh

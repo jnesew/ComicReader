@@ -23,7 +23,7 @@ grep -Fxq 'validateDistributionUrl=true' gradle/wrapper/gradle-wrapper.propertie
 [[ -s gradle/verification-metadata.xml ]] || fail "dependency verification metadata is missing"
 
 tracked_sensitive="$(git ls-files | grep -E \
-    '(^|/)(keystore\.properties|.*\.(jks|keystore|p12|pfx|pem|key))$' || true)"
+    '(^|/)(keystore\.properties|.*\.(jks|keystore|p12|pfx|pem|key|lineage))$' || true)"
 if [[ -n "$tracked_sensitive" ]]; then
     fail "tracked signing/private-key material: $tracked_sensitive"
 fi

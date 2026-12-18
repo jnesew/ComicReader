@@ -73,8 +73,6 @@
     <string name="title_remove_favorite">Remove title from favorites</string>
     <string name="title_add_favorite_named">Add %1$s to favorites</string>
     <string name="title_remove_favorite_named">Remove %1$s from favorites</string>
-    <string name="title_added_favorite">Added “%1$s” to favorites</string>
-    <string name="title_removed_favorite">Removed “%1$s” from favorites</string>
     <string name="series_cover_description">Cover for %1$s</string>
     <plurals name="series_issue_count">
         <item quantity="one">%1$d issue</item>
@@ -163,6 +161,8 @@
     <string name="reader_page_label">Page %1$d / %2$d</string>
     <string name="reader_page_range_label">Pages %1$d–%2$d / %3$d</string>
     <string name="reader_page_slider">Page slider</string>
+    <string name="reader_preview_open">Tap to open</string>
+    <string name="reader_open_page">Open page %1$d</string>
     <string name="reader_preview_unavailable">Preview unavailable</string>
     <string name="reader_page_fit_zoom_menu">Page fit and zoom menu</string>
     <string name="reader_layout_single">Single page</string>
@@ -177,7 +177,6 @@
     <string name="reader_zoom_out">Zoom out</string>
     <string name="reader_width_percent">%1$d%% width</string>
     <string name="reader_lock_zoom_gestures">Lock zoom gestures</string>
-    <string name="reader_unlock_zoom_gestures">Unlock zoom gestures</string>
     <string name="reader_zoom_locked_label">%1$s · 🔒</string>
     <string name="reader_zoom_locked_description">Page fit and zoom menu. Pinch and double-tap zoom are locked.</string>
     <string name="reader_open_another">Add or open comics</string>
@@ -191,6 +190,8 @@
     <string name="reader_hardware_shortcuts">Hardware shortcuts</string>
     <string name="reader_hide_controls">Hide controls</string>
     <string name="reader_reading_direction">Reading direction</string>
+    <string name="reader_series_default">Series default</string>
+    <string name="reader_use_series_default">Follow series (%1$s)</string>
     <string name="reader_use_global_default">Use global default</string>
     <string name="reading_direction_message">Auto follows EPUB metadata and uses left-to-right for CBZ, ZIP, and PDF.</string>
     <string name="reading_direction_auto">Auto</string>
@@ -198,8 +199,6 @@
     <string name="reading_direction_right_to_left">Right-to-left</string>
     <string name="reader_add_bookmark">Add page bookmark</string>
     <string name="reader_remove_bookmark">Remove page bookmark</string>
-    <string name="reader_bookmarked_page">Bookmarked page %1$d</string>
-    <string name="reader_removed_bookmark">Removed bookmark</string>
     <string name="reader_jump_message">Choose a page from 1 to %1$d.</string>
     <string name="reader_page_range_error">Use 1–%1$d</string>
     <string name="reader_page_number_error">Enter a page number</string>
@@ -216,10 +215,12 @@
     <string name="option_volume_navigation">Volume key navigation</string>
     <string name="option_remember_zoom">Remember zoom per title</string>
     <string name="option_default_zoom">Default zoom</string>
-    <string name="option_default_zoom_description">Used when a title has no remembered zoom or per-title zoom memory is off. Continuous scroll fits width.</string>
+    <string name="option_default_zoom_description">Used when neither remembered zoom nor a series default applies. Continuous scroll fits width.</string>
     <string name="option_default_zoom_app">App default (Fit width)</string>
     <string name="option_default_layout">Default page layout</string>
     <string name="option_default_direction">Default reading direction</string>
+    <string name="option_advanced">Advanced settings</string>
+    <string name="option_hide_advanced">Hide advanced settings</string>
     <string name="option_buffering">Page buffering</string>
     <string name="option_buffering_description">Device default uses Standard below 4 GB RAM, Increased from 4 GB, and High from 8 GB. Extra page preparation pauses when memory is low.</string>
     <string name="buffering_device_default">Device default</string>

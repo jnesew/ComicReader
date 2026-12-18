@@ -61,6 +61,22 @@ public class BufferingPolicyTest {
                 64L * MIB, 0L, 2048L * MIB, 200L * MIB, false, false));
     }
 
+    @Test public void optionalHeadroomPreservesNativeSystemAndHeapReserves() {
+        long heap = 256 * MIB, system = 8192 * MIB;
+        // 36 MiB Java, 40 MiB decode reserve, leaving 180 MiB for native allocations.
+        assertEquals(2 * MIB, BufferingPolicy.headroomBytes(heap, 220 * MIB, 178 * MIB,
+                system, 2048 * MIB, 200 * MIB, false, false));
+        assertEquals(-MIB, BufferingPolicy.headroomBytes(heap, 220 * MIB, 181 * MIB,
+                system, 2048 * MIB, 200 * MIB, false, false));
+        long minimum = 200 * MIB + system / 20;
+        assertEquals(1, BufferingPolicy.headroomBytes(heap, 220 * MIB, 0,
+                system, minimum + 1, 200 * MIB, false, false));
+        assertEquals(BufferingPolicy.PRESSURE, BufferingPolicy.headroomBytes(heap, 220 * MIB, 0,
+                system, minimum - 1, 200 * MIB, false, false));
+        assertEquals(BufferingPolicy.PRESSURE, BufferingPolicy.headroomBytes(heap, 15 * MIB, 0,
+                system, 2048 * MIB, 200 * MIB, false, false));
+    }
+
     private static boolean memoryRoom(long javaFree, long nativeUsed, long systemFree,
             boolean lowMemory, boolean lowRam) {
         return BufferingPolicy.hasMemoryRoom(256L * MIB, javaFree * MIB, nativeUsed * MIB,
@@ -89,11 +105,7 @@ public class BufferingPolicyTest {
         }
     }
 
-    @Test public void visibleQueueAlwaysPrecedesSpeculationWhilePreservingRequestOrder() {
-        assertTrue(BufferingPolicy.compareTasks(false, 9, true, 1) < 0);
-        assertTrue(BufferingPolicy.compareTasks(true, 1, false, 9) > 0);
-        assertTrue(BufferingPolicy.compareTasks(false, 3, false, 4) < 0);
-        assertTrue(BufferingPolicy.compareTasks(true, 3, true, 4) < 0);
+    @Test public void optionalLevelsUseTheirConfiguredLookahead() {
         assertEquals(1, BufferingPolicy.lookaheadViewports(BufferingPolicy.INCREASED));
         assertEquals(3, BufferingPolicy.lookaheadViewports(BufferingPolicy.HIGH));
     }

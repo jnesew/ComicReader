@@ -50,15 +50,22 @@ public final class TileRenderer implements AutoCloseable {
     private final RenderCoordinator renderCoordinator;
     private final RenderTuning tuning;
     private final RenderMetrics metrics;
+    private final RenderTrace trace;
     private volatile java.util.List<PageRequest> refillRequests = java.util.Collections.emptyList();
     private volatile PrefetchPlan cachedPrefetchPlan;
     private long refillSignature;
+    private volatile int returnPage = -1;
     private int refillMaxTiles;
+    private boolean holdPrefetch;
+
+    private final AtomicBoolean redrawPosted = new AtomicBoolean();
     private final AtomicBoolean refillPosted = new AtomicBoolean();
     private final java.util.Set<TileKey> refusedPrefetch = new java.util.HashSet<>();
     private final java.util.Set<TileKey> deferredDecoderPrefetch = new java.util.HashSet<>();
     private final Map<TileKey, Integer> preparedPrefetch = new HashMap<>();
     private final Map<TileKey, TileTask> pending = new HashMap<>();
+    // A displaced coarse result must not repeatedly jump ahead of pending detail.
+    private final java.util.Set<TileKey> preparedCoarse = new java.util.HashSet<>();
     private java.util.Set<TileKey> visibleKeys = java.util.Collections.emptySet();
     private java.util.Set<Integer> visiblePageIndexes = java.util.Collections.emptySet();
     private final Map<TileKey, VisibleFailure> visibleFailures = new HashMap<>();
@@ -80,10 +87,12 @@ public final class TileRenderer implements AutoCloseable {
 
     public static final class PageRequest {
         final int page;
-        final RectF destination;
-        final RectF clip;
+        private final RectF destination;
+        private final RectF clip;
         final int frame;
         final boolean reverse;
+        final float predictedScale;
+        private final FramePage prediction;
 
         public PageRequest(int page, RectF destination, RectF clip) {
             this(page, destination, clip, 0);
@@ -97,6 +106,18 @@ public final class TileRenderer implements AutoCloseable {
             this.clip = new RectF(clip);
             this.frame = frame;
             this.reverse = reverse;
+            predictedScale = 0;
+            prediction = null;
+        }
+
+        private PageRequest(PageRequest request, FramePage projection, float scale) {
+            page = request.page;
+            destination = request.destination;
+            clip = request.clip;
+            frame = request.frame;
+            reverse = request.reverse;
+            predictedScale = scale;
+            prediction = projection;
         }
     }
 
@@ -106,6 +127,16 @@ public final class TileRenderer implements AutoCloseable {
 
     /** Plan all visible documents together before publishing any owner's demand. */
     static void drawFrame(Canvas canvas, Map<TileRenderer, java.util.List<PageRequest>> requests) {
+        drawFrame(canvas, requests, false);
+    }
+
+    static void drawFrame(Canvas canvas, Map<TileRenderer, java.util.List<PageRequest>> requests,
+            boolean fastMotion) {
+        drawFrame(canvas, requests, fastMotion, null);
+    }
+
+    static void drawFrame(Canvas canvas, Map<TileRenderer, java.util.List<PageRequest>> requests,
+            boolean fastMotion, TileRenderer incoming) {
         java.util.List<FramePage> frame = new ArrayList<>();
         java.util.List<RenderedTilePolicy.Region> regions = new ArrayList<>();
         long budget = Long.MAX_VALUE;
@@ -118,25 +149,16 @@ public final class TileRenderer implements AutoCloseable {
             }
             budget = Math.min(budget, renderer.tiles.maxSize() * 1024L * 3L / 4L);
             for (PageRequest request : entry.getValue()) {
-                if (request.destination.width() <= 0 || request.destination.height() <= 0) continue;
-                RectF visible = new RectF(request.destination);
-                if (!visible.intersect(request.clip)) continue;
-                PageInfo info = renderer.archive.page(request.page);
-                float scale = request.destination.width() / info.width;
-                RenderedTilePolicy.Region region = new RenderedTilePolicy.Region(
-                        clamp((int) Math.floor((visible.left - request.destination.left) / scale), 0, info.width - 1),
-                        clamp((int) Math.floor((visible.top - request.destination.top) / scale), 0, info.height - 1),
-                        clamp((int) Math.ceil((visible.right - request.destination.left) / scale), 1, info.width),
-                        clamp((int) Math.ceil((visible.bottom - request.destination.top) / scale), 1, info.height),
-                        info.width, info.height, scale);
-                regions.add(region);
-                frame.add(new FramePage(renderer, request, info, region));
+                FramePage page = renderer.project(request);
+                if (page == null) continue;
+                regions.add(page.region);
+                frame.add(page);
             }
         }
         boolean[] raster = new boolean[frame.size()];
         for (int i = 0; i < raster.length; i++) raster[i] = !frame.get(i).renderer.usesRenderedTiles();
-        float[] scales = RenderedTilePolicy.mixedFrameScales(regions, raster, budget);
-        float[] targets = RenderedTilePolicy.mixedFrameScales(regions, raster, Long.MAX_VALUE);
+        float[] targets = new float[frame.size()];
+        float[] scales = RenderedTilePolicy.mixedFrameScales(regions, raster, budget, targets);
         float[] previous = new float[frame.size()];
         for (int i = 0; i < frame.size(); i++) {
             FramePage page = frame.get(i);
@@ -148,7 +170,11 @@ public final class TileRenderer implements AutoCloseable {
         }
         RenderedTilePolicy.retainCoarserLevels(regions, raster, scales, previous, budget);
         Map<TileRenderer, java.util.Set<TileKey>> demand = new LinkedHashMap<>();
-        for (TileRenderer renderer : requests.keySet()) demand.put(renderer, new java.util.HashSet<>());
+        Map<TileRenderer, java.util.Set<TileKey>> coarse = new LinkedHashMap<>();
+        for (TileRenderer renderer : requests.keySet()) {
+            demand.put(renderer, new java.util.HashSet<>());
+            coarse.put(renderer, new java.util.LinkedHashSet<>());
+        }
         for (int i = 0; i < frame.size(); i++) {
             FramePage page = frame.get(i);
             TileRenderer renderer = page.renderer;
@@ -159,41 +185,97 @@ public final class TileRenderer implements AutoCloseable {
                 } else if (failure != null) {
                     renderer.memoryFailures.remove(page.request.page);
                 }
-            }
-            synchronized (renderer.pending) {
                 renderer.renderLevels.put(page.request.page, new RenderLevel(
                         page.info.width, page.info.height, targets[i], scales[i]));
             }
             renderer.visibleRenderScale = scales[i];
-            renderer.addDemand(demand.get(renderer), page, scales[i]);
-            if (renderer.prepareCoarse(page.request.page, page.region, scales[i])) {
-                renderer.addDemand(demand.get(renderer), page, renderer.coarseScale(scales[i]));
-            }
+            renderer.addDemand(demand.get(renderer), coarse.get(renderer), page, scales[i]);
         }
         for (Map.Entry<TileRenderer, java.util.Set<TileKey>> entry : demand.entrySet()) {
+            entry.getValue().addAll(coarse.get(entry.getKey()));
             entry.getKey().replaceVisibleDemand(entry.getValue());
+        }
+        for (Map.Entry<TileRenderer, java.util.Set<TileKey>> entry : coarse.entrySet()) {
+            for (TileKey tile : entry.getValue()) entry.getKey().requestCoarse(tile);
+        }
+        // Continuous documents do not overlap. Inspect incoming coverage in the same
+        // draw, so an already covered boundary never delays outgoing detail.
+        boolean incomingGap = false;
+        if (incoming != null) {
+            for (int i = 0; i < frame.size(); i++) {
+                FramePage page = frame.get(i);
+                if (page.renderer == incoming) incoming.drawPage(canvas, page, scales[i], false);
+            }
+            incomingGap = incoming.metrics != null && incoming.metrics.frameHasGap();
         }
         for (int i = 0; i < frame.size(); i++) {
             FramePage page = frame.get(i);
-            page.renderer.drawPage(canvas, page.request.page, page.request.destination,
-                    page.request.clip, scales[i]);
+            if (page.renderer == incoming) continue;
+            page.renderer.drawPage(canvas, page, scales[i], incomingGap || (fastMotion &&
+                    page.renderer.tuning.experiment == RenderTuning.Experiment.COVERAGE));
         }
     }
 
     private record RenderLevel(int width, int height, float target, float scale) { }
 
     private record FramePage(TileRenderer renderer, PageRequest request, PageInfo info,
-            RenderedTilePolicy.Region region) { }
+            RectF visible, RenderedTilePolicy.Region region) { }
 
-    private void addDemand(java.util.Set<TileKey> demand, FramePage page, float scale) {
+    /** Use one dimension snapshot and the same outward rounding for every tile of this request. */
+    private FramePage project(PageRequest request) {
+        RectF dest = request.destination;
+        if (dest.width() <= 0 || dest.height() <= 0) return null;
+        RectF visible = new RectF(dest);
+        if (!visible.intersect(request.clip)) return null;
+        PageInfo info = archive.page(request.page);
+        float scale = dest.width() / info.width;
+        RenderedTilePolicy.Region region = new RenderedTilePolicy.Region(
+                clamp((int) Math.floor((visible.left - dest.left) / scale), 0, info.width - 1),
+                clamp((int) Math.floor((visible.top - dest.top) / scale), 0, info.height - 1),
+                clamp((int) Math.ceil((visible.right - dest.left) / scale), 1, info.width),
+                clamp((int) Math.ceil((visible.bottom - dest.top) / scale), 1, info.height),
+                info.width, info.height, scale);
+        return new FramePage(this, request, info, visible, region);
+    }
+
+    private void addDemand(java.util.Set<TileKey> demand, java.util.Set<TileKey> coarse,
+            FramePage page, float scale) {
         boolean rendered = archive.supportsRenderedTiles();
         int sample = rendered ? 1 : Math.round(1f / scale);
         int edge = rendered ? RenderedTilePolicy.sourceTileSize(scale) : RASTER_TILE_SIZE * sample;
+        boolean prepare = prepareCoarse(page.request.page, page.region, scale);
+        float lower = coarseScale(scale);
+        int lowerSample = rendered ? 1 : Math.round(1f / lower);
+        int lowerEdge = rendered ? RenderedTilePolicy.sourceTileSize(lower) : RASTER_TILE_SIZE * lowerSample;
         for (int y = page.region.top / edge; y <= (page.region.bottom - 1) / edge; y++) {
             for (int x = page.region.left / edge; x <= (page.region.right - 1) / edge; x++) {
-                demand.add(key(page.request.page, page.info, sample, scale, x, y));
+                TileKey exact = key(page.request.page, page.info, sample, scale, x, y);
+                demand.add(exact);
+                if (prepare && tiles.get(exact) == null && !renderCoordinator.contains(this, exact)) {
+                    // Both grids use powers of two. Each detail tile has one coarse parent.
+                    coarse.add(key(page.request.page, page.info, lowerSample, lower,
+                            x * edge / lowerEdge, y * edge / lowerEdge));
+                }
             }
         }
+    }
+
+    private void requestCoarse(TileKey tile) {
+        if (tiles.get(tile) != null || renderCoordinator.contains(this, tile)) return;
+        requestTile(tile, tileSource(tile), false, true, 0);
+    }
+
+    private Rect tileSource(TileKey tile) {
+        int edge = archive.supportsRenderedTiles() ? RenderedTilePolicy.sourceTileSize(tile.renderScale())
+                : RASTER_TILE_SIZE * tile.sample();
+        Rect source = new Rect();
+        setTileSource(source, tile, edge);
+        return source;
+    }
+
+    private static void setTileSource(Rect source, TileKey tile, int edge) {
+        int x = tile.x() * edge, y = tile.y() * edge;
+        source.set(x, y, Math.min(tile.width(), x + edge), Math.min(tile.height(), y + edge));
     }
 
     private float coarseScale(float scale) {
@@ -228,6 +310,7 @@ public final class TileRenderer implements AutoCloseable {
             renderCoordinator.visibleDemand(this, demand);
             visiblePageIndexes = pages;
             visibleFailures.keySet().retainAll(demand);
+            preparedCoarse.retainAll(demand);
             memoryFailures.keySet().retainAll(pages);
             renderLevels.keySet().retainAll(pages);
             for (TileTask task : new ArrayList<>(pending.values())) {
@@ -307,6 +390,7 @@ public final class TileRenderer implements AutoCloseable {
         this.scheduler = renderCoordinator.scheduler();
         this.tuning = renderCoordinator.tuning();
         this.metrics = renderCoordinator.metrics();
+        this.trace = metrics == null ? null : metrics.trace;
         this.pageCacheDirectory = new File(
                 context.getCacheDir(), "page_tiles/session-" + Long.toUnsignedString(System.nanoTime()));
         if (!pageCacheDirectory.mkdirs() && !pageCacheDirectory.isDirectory()) {
@@ -320,14 +404,27 @@ public final class TileRenderer implements AutoCloseable {
         if (tuning.refill) renderCoordinator.onWorkAvailable(this, this::scheduleRefill);
     }
 
+    private final Runnable redraw = this::deliverRedraw;
+    private final Runnable refill = this::deliverRefill;
+
+    private void scheduleRedraw() {
+        if (!closed && redrawPosted.compareAndSet(false, true)) mainHandler.post(redraw);
+    }
+
+    private void deliverRedraw() {
+        redrawPosted.set(false);
+        if (canRender()) invalidator.run();
+    }
+
     private void scheduleRefill() {
-        if (closed || !tuning.refill || !refillPosted.compareAndSet(false, true)) return;
-        mainHandler.post(() -> {
-            refillPosted.set(false);
-            if (!closed && !refillRequests.isEmpty()) {
-                prefetchPages(refillRequests, refillSignature, refillMaxTiles);
-            }
-        });
+        if (!closed && tuning.refill && refillPosted.compareAndSet(false, true)) mainHandler.post(refill);
+    }
+
+    private void deliverRefill() {
+        refillPosted.set(false);
+        if (!closed && !refillRequests.isEmpty()) {
+            prefetchPages(refillRequests, refillSignature, refillMaxTiles);
+        }
     }
 
     private static Paint createImagePaint() {
@@ -339,15 +436,15 @@ public final class TileRenderer implements AutoCloseable {
         return paint;
     }
 
-    private void drawPage(Canvas canvas, int pageIndex, RectF destination, RectF requestedClip,
-            float plannedRenderScale) {
-        if (closed || destination.width() <= 0f || destination.height() <= 0f) return;
-        PageInfo page = archive.page(pageIndex);
-        RectF visible = new RectF(destination);
-        if (!visible.intersect(requestedClip)) return;
-
+    private void drawPage(Canvas canvas, FramePage frame, float plannedRenderScale, boolean deferCovered) {
+        if (closed) return;
+        int pageIndex = frame.request.page;
+        PageInfo page = frame.info;
+        RectF destination = frame.request.destination;
+        RectF visible = frame.visible;
         canvas.drawRect(visible, placeholderPaint);
-        float scale = destination.width() / page.width;
+        RenderedTilePolicy.Region region = frame.region;
+        float scale = region.displayScale;
         boolean rendered = archive.supportsRenderedTiles();
         int sample = rendered ? 1 : Math.round(1f / plannedRenderScale);
         float renderScale = rendered
@@ -357,50 +454,24 @@ public final class TileRenderer implements AutoCloseable {
                 ? RenderedTilePolicy.sourceTileSize(renderScale)
                 : RASTER_TILE_SIZE * sample;
 
-        int visibleLeft = clamp((int) Math.floor((visible.left - destination.left) / scale), 0, page.width - 1);
-        int visibleTop = clamp((int) Math.floor((visible.top - destination.top) / scale), 0, page.height - 1);
-        int visibleRight = clamp((int) Math.ceil((visible.right - destination.left) / scale), 1, page.width);
-        int visibleBottom = clamp((int) Math.ceil((visible.bottom - destination.top) / scale), 1, page.height);
-
-        int firstX = visibleLeft / sourceTile;
-        int lastX = Math.max(firstX, (visibleRight - 1) / sourceTile);
-        int firstY = visibleTop / sourceTile;
-        int lastY = Math.max(firstY, (visibleBottom - 1) / sourceTile);
-        java.util.List<Map.Entry<TileKey, Bitmap>> rasterFallbacks = null;
-        RenderedTilePolicy.Region region = new RenderedTilePolicy.Region(visibleLeft, visibleTop,
-                visibleRight, visibleBottom, page.width, page.height, scale);
-        boolean missingDetail = false;
-        for (int y = firstY; y <= lastY && !missingDetail; y++) {
-            for (int x = firstX; x <= lastX; x++) {
-                if (tiles.get(key(pageIndex, page, sample, renderScale, x, y)) == null) {
-                    missingDetail = true; break;
-                }
-            }
-        }
-        if (missingDetail && prepareCoarse(pageIndex, region, renderScale)) {
-            float coarse = coarseScale(renderScale);
-            int coarseSample = rendered ? 1 : Math.round(1f / coarse);
-            int edge = rendered ? RenderedTilePolicy.sourceTileSize(coarse) : RASTER_TILE_SIZE * coarseSample;
-            for (int y = visibleTop / edge; y <= (visibleBottom - 1) / edge; y++) {
-                for (int x = visibleLeft / edge; x <= (visibleRight - 1) / edge; x++) {
-                    requestTile(key(pageIndex, page, coarseSample, coarse, x, y), pageIndex,
-                            coarseSample, coarse, new Rect(x * edge, y * edge,
-                                    Math.min(page.width, (x + 1) * edge), Math.min(page.height, (y + 1) * edge)), false, true);
-                }
-            }
-        }
-
+        int firstX = region.left / sourceTile, lastX = (region.right - 1) / sourceTile;
+        int firstY = region.top / sourceTile, lastY = (region.bottom - 1) / sourceTile;
+        java.util.List<Fallback> fallbacks = null;
+        // Canvas consumes the coordinates synchronously. An admitted task copies
+        // its source rectangle before it can outlive this draw.
+        Rect source = new Rect();
+        RectF tileDestination = new RectF();
 
         for (int tileY = firstY; tileY <= lastY; tileY++) {
             for (int tileX = firstX; tileX <= lastX; tileX++) {
                 int sourceLeft = tileX * sourceTile;
                 int sourceTop = tileY * sourceTile;
-                Rect source = new Rect(
+                source.set(
                         sourceLeft,
                         sourceTop,
                         Math.min(page.width, sourceLeft + sourceTile),
                         Math.min(page.height, sourceTop + sourceTile));
-                RectF tileDestination = new RectF(
+                tileDestination.set(
                         destination.left + source.left * scale,
                         destination.top + source.top * scale,
                         destination.left + source.right * scale,
@@ -411,6 +482,7 @@ public final class TileRenderer implements AutoCloseable {
                 boolean missing = bitmap == null || bitmap.isRecycled();
                 double fallbackArea = 0;
                 if (!missing) {
+                    if (trace != null) trace.tile(RenderTrace.HIT, this, key, 0, 0);
                     canvas.drawBitmap(bitmap, null, tileDestination, imagePaint);
                 } else {
                     if (rendered && !tuning.prioritized) {
@@ -420,23 +492,39 @@ public final class TileRenderer implements AutoCloseable {
                             if (covered.intersect(visible)) fallbackArea = covered.width() * (double) covered.height();
                         }
                     } else {
-                        if (rasterFallbacks == null) {
-                            rasterFallbacks = cachedFallbacks(pageIndex, sample, renderScale, rendered);
-                        }
-                        fallbackArea = drawCachedFallback(canvas, page, destination, visible,
-                                tileDestination, source, rasterFallbacks, rendered);
+                        if (fallbacks == null) fallbacks = cachedFallbacks(frame, renderScale, rendered);
+                        fallbackArea = drawCachedFallback(canvas, frame, tileDestination, source, fallbacks);
                     }
-                    requestTile(key, pageIndex, sample, renderScale, source, false);
+                    if (trace != null) {
+                        float top = Math.max(tileDestination.top, visible.top);
+                        float bottom = Math.min(tileDestination.bottom, visible.bottom);
+                        double area = (bottom - top) * (double) (Math.min(tileDestination.right, visible.right)
+                                - Math.max(tileDestination.left, visible.left));
+                        if (area > 0) trace.draw(this, key, area, Math.max(0, area - fallbackArea),
+                                (top + bottom) / 2);
+                    }
+                    float gap = tuning.prioritized ? gapPriority(source, tileDestination, visible, fallbacks) : 0;
+                    if (deferCovered && gap == 0) deferRefinement(key);
+                    else requestTile(key, source, false, false, gap);
                 }
                 if (metrics != null) {
-                    RectF measured = new RectF(tileDestination);
-                    if (measured.intersect(visible)) {
-                        double area = measured.width() * (double) measured.height();
+                    if (tileDestination.intersect(visible)) {
+                        double area = tileDestination.width() * (double) tileDestination.height();
                         metrics.area(area, missing, missing ? Math.max(0, area - fallbackArea) : 0);
                     }
                 }
             }
         }
+    }
+
+    private void deferRefinement(TileKey key) {
+        synchronized (pending) {
+            TileTask task = pending.get(key);
+            if (task != null && !task.coarse && !task.speculative && scheduler.remove(task)) completeTask(task);
+        }
+        if (metrics != null) metrics.deferredRefinement();
+        // One coalesced redraw resumes detail even if this was the last input event.
+        scheduleRedraw();
     }
 
     public boolean usesRenderedTiles() {
@@ -449,6 +537,7 @@ public final class TileRenderer implements AutoCloseable {
         synchronized (pending) {
             if (closed) return;
             lifecycleGeneration++;
+            preparedCoarse.clear();
             cancelPrefetch();
             if (clearFailures) { visibleFailures.clear(); memoryFailures.clear(); renderLevels.clear(); }
             for (TileTask task : new ArrayList<>(pending.values())) {
@@ -478,6 +567,7 @@ public final class TileRenderer implements AutoCloseable {
             if (closed) return;
             closed = true;
             lifecycleGeneration++;
+            preparedCoarse.clear();
             prefetchGeneration.close();
             cancelPrefetch();
             visibleKeys = java.util.Collections.emptySet();
@@ -529,25 +619,62 @@ public final class TileRenderer implements AutoCloseable {
         });
     }
 
+    /** Predict a crossing band with one shared frame budget before splitting work by owner. */
+    static void prefetchFrames(Map<TileRenderer, java.util.List<PageRequest>> owners,
+            long signature, int maxTiles, TileRenderer stripOwner) {
+        if (owners.size() < 2) {
+            owners.forEach((owner, requests) -> owner.prefetchPages(requests, signature, maxTiles, owner == stripOwner));
+            return;
+        }
+        RenderMetrics metrics = owners.keySet().iterator().next().metrics;
+        long started = metrics == null ? 0 : System.nanoTime();
+        Map<PageRequest, FramePage> projections = new java.util.IdentityHashMap<>();
+        java.util.List<PageRequest> ordered = new ArrayList<>();
+        for (Map.Entry<TileRenderer, java.util.List<PageRequest>> entry : owners.entrySet()) {
+            TileRenderer owner = entry.getKey();
+            if (!owner.renderCoordinator.enabled() || owner.closed) continue;
+            for (PageRequest request : entry.getValue()) {
+                ordered.add(request);
+                projections.put(request, owner.project(request));
+            }
+        }
+        Map<PageRequest, Float> scales = predictScales(projections, ordered);
+        if (metrics != null) metrics.planning(System.nanoTime() - started);
+        for (Map.Entry<TileRenderer, java.util.List<PageRequest>> entry : owners.entrySet()) {
+            java.util.List<PageRequest> local = new ArrayList<>();
+            for (PageRequest request : entry.getValue()) {
+                FramePage page = projections.get(request);
+                if (page != null) local.add(new PageRequest(request, page, scales.get(request)));
+            }
+            if (local.isEmpty()) entry.getKey().cancelPrefetch();
+            else entry.getKey().prefetchPages(local, signature, maxTiles, entry.getKey() == stripOwner);
+        }
+    }
+
     /** Offscreen requests have their own budget and never enter frame scale selection. */
     public void prefetchPages(java.util.List<PageRequest> requests, long signature, int maxTiles) {
+        prefetchPages(requests, signature, maxTiles, false);
+    }
+
+    private void prefetchPages(java.util.List<PageRequest> requests, long signature, int maxTiles, boolean tallRaster) {
         long started = metrics == null ? 0 : System.nanoTime();
         try {
-            planPrefetchPages(requests, signature, maxTiles);
+            planPrefetchPages(requests, signature, maxTiles, tallRaster);
         } finally {
             if (metrics != null) metrics.planning(System.nanoTime() - started);
         }
     }
 
-    private void planPrefetchPages(java.util.List<PageRequest> requests, long signature, int maxTiles) {
+    private void planPrefetchPages(java.util.List<PageRequest> requests, long signature, int maxTiles, boolean tallRaster) {
         if (closed || archive.isUnavailable() || !renderCoordinator.enabled() || maxTiles <= 0) return;
-        if (prefetchGeneration.begin(signature)) {
-            dropQueuedPrefetch();
-            synchronized (pending) { refusedPrefetch.clear(); preparedPrefetch.clear(); deferredDecoderPrefetch.clear(); }
-        }
+        long previous = tuning.continuesPrefetch(tallRaster)
+                ? prefetchGeneration.current() : -1;
+        boolean changed = prefetchGeneration.begin(signature);
+        if (changed) dropQueuedPrefetch();
+        else previous = -1;
         synchronized (pending) {
             long currentPressure = renderCoordinator.pressureGeneration();
-            if (pressureGeneration != currentPressure) {
+            if (changed || pressureGeneration != currentPressure) {
                 pressureGeneration = currentPressure;
                 refusedPrefetch.clear();
                 deferredDecoderPrefetch.clear();
@@ -555,71 +682,46 @@ public final class TileRenderer implements AutoCloseable {
             }
         }
         if (tuning.refill) {
-            refillRequests = new ArrayList<>(requests);
+            if (requests != refillRequests) refillRequests = new ArrayList<>(requests);
             refillSignature = signature;
             refillMaxTiles = maxTiles;
         }
         PrefetchPlan cached = cachedPrefetchPlan;
         if (tuning.prioritized && cached != null && cached.matches(requests)) {
-            queuePrefetchCandidates(cached.candidates, cached.priorities, maxTiles);
+            queuePrefetchCandidates(cached.priorities, maxTiles, previous);
             return;
         }
-        Map<PageRequest, PageInfo> planningPages = new java.util.IdentityHashMap<>();
-        for (PageRequest request : requests) planningPages.put(request, archive.page(request.page));
-        Map<PageRequest, Float> predictedScales = tuning.predictedFrame
-                ? new java.util.IdentityHashMap<>() : java.util.Collections.emptyMap();
-        if (tuning.predictedFrame) {
-            Map<Integer, java.util.List<PageRequest>> frames = new LinkedHashMap<>();
-            for (PageRequest request : requests) {
-                if (request.destination.width() > 0 && request.destination.height() > 0 &&
-                        RectF.intersects(request.destination, request.clip)) {
-                    frames.computeIfAbsent(request.frame, ignored -> new ArrayList<>()).add(request);
-                }
-            }
-            for (java.util.List<PageRequest> frame : frames.values()) {
-                java.util.List<RenderedTilePolicy.Region> regions = new ArrayList<>();
-                for (PageRequest request : frame) {
-                    RectF area = new RectF(request.destination);
-                    area.intersect(request.clip);
-                    PageInfo info = planningPages.get(request);
-                    float scale = request.destination.width() / info.width;
-                    regions.add(new RenderedTilePolicy.Region(
-                            clamp((int) Math.floor((area.left - request.destination.left) / scale), 0, info.width - 1),
-                            clamp((int) Math.floor((area.top - request.destination.top) / scale), 0, info.height - 1),
-                            clamp((int) Math.ceil((area.right - request.destination.left) / scale), 1, info.width),
-                            clamp((int) Math.ceil((area.bottom - request.destination.top) / scale), 1, info.height),
-                            info.width, info.height, scale));
-                }
-                float[] scales = archive.supportsRenderedTiles()
-                        ? RenderedTilePolicy.frameScales(regions, tiles.maxSize() * 1024L * 3L / 4L)
-                        : RenderedTilePolicy.rasterFrameScales(regions, tiles.maxSize() * 1024L * 3L / 4L);
-                for (int i = 0; i < frame.size(); i++) predictedScales.put(frame.get(i), scales[i]);
-            }
+        Map<PageRequest, FramePage> planningPages = new java.util.IdentityHashMap<>();
+        for (PageRequest request : requests) {
+            planningPages.put(request, request.prediction != null ? request.prediction : project(request));
         }
-        java.util.Set<TileKey> plannedKeys = tuning.boundedAdmission()
-                ? new java.util.HashSet<>() : java.util.Collections.emptySet();
+        boolean projectedTogether = !requests.isEmpty() && requests.get(0).prediction != null;
+        Map<PageRequest, Float> predictedScales = tuning.predictedFrame && !projectedTogether
+                ? predictScales(planningPages, requests) : java.util.Collections.emptyMap();
         long planBytes = 0;
         int considered = 0;
-        java.util.List<PrefetchTile> candidates = new ArrayList<>();
+        // The first projection of a tile is its nearest one. Preserve that order for
+        // admission and use the same keys to deduplicate overlapping viewports.
         Map<TileKey, Integer> priorities = new LinkedHashMap<>();
+        Rect source = new Rect();
         requestsLoop:
         for (PageRequest request : requests) {
             if ((!tuning.prioritized && considered >= maxTiles) || request.destination.width() <= 0f ||
                     request.destination.height() <= 0f) break;
-            RectF area = new RectF(request.destination);
-            if (!area.intersect(request.clip)) continue;
-            PageInfo page = planningPages.get(request);
-            float scale = request.destination.width() / page.width;
-            int left = clamp((int) Math.floor((area.left - request.destination.left) / scale), 0, page.width - 1);
-            int top = clamp((int) Math.floor((area.top - request.destination.top) / scale), 0, page.height - 1);
-            int right = clamp((int) Math.ceil((area.right - request.destination.left) / scale), 1, page.width);
-            int bottom = clamp((int) Math.ceil((area.bottom - request.destination.top) / scale), 1, page.height);
+            FramePage projected = planningPages.get(request);
+            if (projected == null) continue;
+            PageInfo page = projected.info;
+            RenderedTilePolicy.Region region = projected.region;
+            int left = region.left, top = region.top, right = region.right, bottom = region.bottom;
             float planned;
-            if (predictedScales.containsKey(request)) {
+            if (projectedTogether) {
+                // A refill may race page indexing. Wait for the next joint projection.
+                PageInfo current = archive.page(request.page);
+                if (page.width != current.width || page.height != current.height) continue;
+                planned = request.predictedScale;
+            } else if (predictedScales.containsKey(request)) {
                 planned = predictedScales.get(request);
             } else {
-                RenderedTilePolicy.Region region = new RenderedTilePolicy.Region(
-                        left, top, right, bottom, page.width, page.height, scale);
                 java.util.List<RenderedTilePolicy.Region> single = java.util.Collections.singletonList(region);
                 planned = archive.supportsRenderedTiles()
                         ? RenderedTilePolicy.frameScales(single, tiles.maxSize() * 1024L * 3L / 4L)[0]
@@ -636,79 +738,120 @@ public final class TileRenderer implements AutoCloseable {
                 int tileY = request.reverse ? lastRow - row : firstRow + row;
                 for (int tileX = left / sourceTile; tileX <= (right - 1) / sourceTile; tileX++) {
                     if (!tuning.prioritized && considered >= maxTiles) return;
-                    if (tuning.prioritized && candidates.size() >= 128) break requestsLoop;
+                    if (tuning.prioritized && priorities.size() >= 128) break requestsLoop;
                     TileKey key = key(request.page, page, sample, renderScale, tileX, tileY);
-                    int x = tileX * sourceTile;
-                    int y = tileY * sourceTile;
-                    Rect source = new Rect(x, y, Math.min(page.width, x + sourceTile),
-                            Math.min(page.height, y + sourceTile));
-                    long estimated = estimateBytes(source, renderScale);
-                    if (tuning.boundedAdmission() && !plannedKeys.add(key)) continue;
+                    if (priorities.containsKey(key)) continue;
+                    setTileSource(source, key, sourceTile);
                     if (tuning.boundedAdmission()) {
-                        planBytes += estimated;
+                        planBytes += estimateBytes(source, renderScale);
                         if (planBytes > renderCoordinator.limitBytes()) {
                             if (tuning.prioritized) break requestsLoop;
                             return;
                         }
-                    }
-                    if (tuning.prioritized) {
                         priorities.put(key, request.frame);
-                        candidates.add(new PrefetchTile(key, request.page, sample, renderScale, source));
-                        continue;
+                        if (tuning.prioritized) continue;
                     }
                     if (tiles.get(key) != null || renderCoordinator.contains(this, key)) continue;
                     synchronized (pending) { if (tuning.boundedAdmission() && refusedPrefetch.contains(key)) continue; }
                     considered++;
-                    requestTile(key, request.page, sample, renderScale,
-                            source, true);
+                    requestTile(key, source, true, false, 0);
                 }
             }
         }
         if (tuning.prioritized) {
-            cachedPrefetchPlan = new PrefetchPlan(requests, planningPages, candidates, priorities);
-            queuePrefetchCandidates(candidates, priorities, maxTiles);
+            cachedPrefetchPlan = new PrefetchPlan(requests, planningPages, priorities);
+            queuePrefetchCandidates(priorities, maxTiles, previous);
         }
     }
 
-    private void queuePrefetchCandidates(java.util.List<PrefetchTile> candidates,
-            Map<TileKey, Integer> priorities, int maxTiles) {
+    private static Map<PageRequest, Float> predictScales(Map<PageRequest, FramePage> projections,
+            Iterable<PageRequest> requests) {
+        Map<Integer, java.util.List<FramePage>> frames = new LinkedHashMap<>();
+        for (PageRequest request : requests) {
+            FramePage page = projections.get(request);
+            if (page != null) frames.computeIfAbsent(request.frame, ignored -> new ArrayList<>()).add(page);
+        }
+        Map<PageRequest, Float> result = new java.util.IdentityHashMap<>();
+        for (java.util.List<FramePage> frame : frames.values()) {
+            java.util.List<RenderedTilePolicy.Region> regions = new ArrayList<>(frame.size());
+            boolean[] raster = new boolean[frame.size()];
+            long budget = Long.MAX_VALUE;
+            for (int i = 0; i < frame.size(); i++) {
+                FramePage page = frame.get(i);
+                regions.add(page.region);
+                raster[i] = !page.renderer.usesRenderedTiles();
+                budget = Math.min(budget, page.renderer.tiles.maxSize() * 1024L * 3L / 4L);
+            }
+            float[] scales = RenderedTilePolicy.mixedFrameScales(regions, raster, budget);
+            for (int i = 0; i < frame.size(); i++) result.put(frame.get(i).request, scales[i]);
+        }
+        return result;
+    }
+
+    private void queuePrefetchCandidates(Map<TileKey, Integer> priorities, int maxTiles, long previous) {
         renderCoordinator.plan(this, priorities);
         synchronized (pending) {
-            for (TileTask task : new ArrayList<>(pending.values())) {
-                if (task.speculative && !priorities.containsKey(task.key) && scheduler.remove(task)) {
-                    completeTask(task);
+            if (speculativeQueued != 0) {
+                for (TileTask task : pending.values()) {
+                    if (!task.speculative) continue;
+                    Integer priority = priorities.get(task.key);
+                    if (priority == null) {
+                        if (scheduler.remove(task)) completeTask(task);
+                        // Geometry can change inside a signature bucket. A removed running
+                        // tile must not regain continuity if the next plan requests it again.
+                        else task.epoch = -1;
+                    } else if (previous >= 0 && task.running && !task.seenVisible &&
+                            task.epoch == previous && task.current() &&
+                            task.admittedPressure == renderCoordinator.pressureGeneration() &&
+                            prefetchGeneration.isCurrent(previous + 1)) {
+                        // Only the exact surviving request may follow one consecutive plan.
+                        // A cancellation, intervening absence or trim breaks continuity.
+                        task.epoch = previous + 1;
+                        task.priority = priority;
+                        if (metrics != null) metrics.continuedPrefetch();
+                    }
+                    // Prioritized plans have one optional slot. Its completion wakes
+                    // the latest plan. Removal above may have modified pending.
+                    if (speculativeQueued != 0) return;
+                    break;
                 }
             }
         }
+        // Keep the new plan above, but defer optional reservations until the last
+        // visible completion wakes the owners. This also avoids evicting tiles
+        // that are about to be promoted while visible work is draining.
+        if (renderCoordinator.hasVisibleWork()) return;
         int queued = 0;
-        for (PrefetchTile tile : candidates) {
-            if (tiles.get(tile.key) != null || renderCoordinator.contains(this, tile.key)) continue;
+        for (Map.Entry<TileKey, Integer> candidate : priorities.entrySet()) {
+            TileKey key = candidate.getKey();
+            if (tiles.get(key) != null || renderCoordinator.contains(this, key)) continue;
             synchronized (pending) {
-                if (pending.containsKey(tile.key) || refusedPrefetch.contains(tile.key)) continue;
-                if (preparedAlready(tile.key, renderCoordinator.priority(this, tile.key))) continue;
+                if (speculativeQueued != 0) return;
+                if (pending.containsKey(key) || refusedPrefetch.contains(key)) continue;
+                if (preparedAlready(key, candidate.getValue())) continue;
+            }
+            if (holdPrefetch) {
+                if (metrics != null) metrics.boundaryHold();
+                return;
             }
             if (queued++ >= maxTiles) break;
-            requestTile(tile.key, tile.page, tile.sample, tile.scale, tile.source, true);
+            requestTile(key, tileSource(key), true, false, 0);
         }
     }
-
-    private record PrefetchTile(TileKey key, int page, int sample, float scale, Rect source) { }
 
     private final class PrefetchPlan {
         final java.util.List<PageRequest> requests = new ArrayList<>();
         final java.util.List<PageInfo> pages = new ArrayList<>();
-        final java.util.List<PrefetchTile> candidates;
         final Map<TileKey, Integer> priorities;
         final float visibleScale = visibleRenderScale;
         final long byteLimit = renderCoordinator.limitBytes();
-        PrefetchPlan(java.util.List<PageRequest> source, Map<PageRequest, PageInfo> planningPages,
-                java.util.List<PrefetchTile> candidates,
+        PrefetchPlan(java.util.List<PageRequest> source, Map<PageRequest, FramePage> planningPages,
                 Map<TileKey, Integer> priorities) {
             for (PageRequest request : source) {
-                requests.add(new PageRequest(request.page, request.destination, request.clip, request.frame, request.reverse));
-                pages.add(planningPages.get(request));
+                requests.add(request);
+                FramePage projected = planningPages.get(request);
+                pages.add(projected == null ? null : projected.info);
             }
-            this.candidates = candidates;
             this.priorities = priorities;
         }
         boolean matches(java.util.List<PageRequest> next) {
@@ -717,9 +860,10 @@ public final class TileRenderer implements AutoCloseable {
             for (int i = 0; i < next.size(); i++) {
                 PageRequest old = requests.get(i), request = next.get(i);
                 PageInfo previous = pages.get(i), page = archive.page(request.page);
-                if (old.page != request.page || old.frame != request.frame || old.reverse != request.reverse ||
+                if (old.predictedScale != request.predictedScale ||
+                        old.page != request.page || old.frame != request.frame || old.reverse != request.reverse ||
                         !old.destination.equals(request.destination) || !old.clip.equals(request.clip) ||
-                        previous.width != page.width || previous.height != page.height) return false;
+                        (previous != null && (previous.width != page.width || previous.height != page.height))) return false;
             }
             return true;
         }
@@ -734,7 +878,21 @@ public final class TileRenderer implements AutoCloseable {
         return skip;
     }
 
+    void holdPrefetch(boolean hold) { holdPrefetch = hold; }
+
+    void pageTurn(int from, int to) {
+        returnPage = tuning.skippedPage(returnPage, from, to);
+        cancelPlan();
+    }
+
     public void cancelPrefetch() {
+        returnPage = -1;
+        cancelPlan();
+    }
+
+    // Reaching the first or last page ends the plan, but can be part of a jump chain.
+    void cancelPlan() {
+        holdPrefetch = false;
         refillRequests = java.util.Collections.emptyList();
         cachedPrefetchPlan = null;
         prefetchGeneration.cancel();
@@ -744,20 +902,16 @@ public final class TileRenderer implements AutoCloseable {
 
     private void dropQueuedPrefetch() {
         synchronized (pending) {
+            if (speculativeQueued == 0) return;
             for (TileTask task : new ArrayList<>(pending.values())) {
                 if (task.speculative && scheduler.remove(task)) completeTask(task);
             }
         }
     }
 
-    private void requestTile(TileKey key, int pageIndex, int sample,
-            float renderScale, Rect source, boolean speculative) {
-        requestTile(key, pageIndex, sample, renderScale, source, speculative, false);
-    }
-
-    private void requestTile(TileKey key, int pageIndex, int sample,
-            float renderScale, Rect source, boolean speculative, boolean coarse) {
+    private void requestTile(TileKey key, Rect source, boolean speculative, boolean coarse, float gapArea) {
         synchronized (pending) {
+            int pageIndex = key.page();
             // Refill the nearest tile on completion. Farther queued reservations must
             // not hold the allowance when a new near-frame plan arrives.
             int speculativeLimit = tuning.prioritized ? 1 : 16;
@@ -766,9 +920,11 @@ public final class TileRenderer implements AutoCloseable {
             Bitmap ready = tiles.get(key);
             if ((ready != null && !ready.isRecycled()) ||
                     (renderCoordinator.contains(this, key))) {
-                if (!speculative) mainHandler.post(invalidator);
+                // Only detail can have missed its draw before this second lookup.
+                if (!speculative && !coarse) scheduleRedraw();
                 return;
             }
+            if (coarse && preparedCoarse.contains(key)) return;
             MemoryFailure memoryFailure = memoryFailures.get(pageIndex);
             if (memoryFailure != null && (memoryFailure.width != key.width() || memoryFailure.height != key.height())) {
                 memoryFailures.remove(pageIndex);
@@ -783,24 +939,30 @@ public final class TileRenderer implements AutoCloseable {
             TileTask existing = pending.get(key);
             if (existing != null) {
                 if (!speculative && existing.speculative) {
+                    if (!existing.seenVisible && metrics != null) metrics.prefetchDemanded();
+                    if (!existing.seenVisible && trace != null) trace.tile(RenderTrace.PROMOTE, this, key, existing.order, 0);
                     existing.seenVisible = true;
                     if (scheduler.remove(existing)) completeTask(existing);
                     else return; // The running tile will invalidate when finished.
-                } else return;
+                } else {
+                    if (!speculative && !existing.coarse) existing.gapArea = gapArea;
+                    return;
+                }
             }
-            long reservation = speculative && tuning.boundedAdmission() ? estimateBytes(source, renderScale) : 0L;
+            long reservation = speculative && tuning.boundedAdmission() ? estimateBytes(source, key.renderScale()) : 0L;
             int priority = speculative && tuning.prioritized ? renderCoordinator.priority(this, key) : Integer.MAX_VALUE;
             if (speculative && tuning.prioritized && preparedAlready(key, priority)) return;
             if (reservation > 0 && !(tuning.prioritized
-                    ? renderCoordinator.reserve(this, key, reservation)
+                    ? renderCoordinator.reserve(this, key, reservation, returnPage)
                     : renderCoordinator.reserve(reservation))) return;
-            TileTask task = new TileTask(key, pageIndex, sample,
-                    renderScale, new Rect(source), speculative, prefetchGeneration.current(),
+            TileTask task = new TileTask(key, new Rect(source), speculative, prefetchGeneration.current(),
                     reservation, priority, coarse);
+            task.gapArea = gapArea;
             pending.put(key, task);
             if (speculative) speculativeQueued++;
             else renderCoordinator.visibleQueued();
             try {
+                if (trace != null) trace.tile(RenderTrace.QUEUE, this, key, task.order, speculative ? 3 : coarse ? 1 : 2);
                 scheduler.execute(this, task);
             } catch (RejectedExecutionException ignored) {
                 completeTask(task);
@@ -815,6 +977,7 @@ public final class TileRenderer implements AutoCloseable {
 
     private void completeTask(TileTask task) {
         if (!task.finished.compareAndSet(false, true)) return;
+        if (trace != null) trace.tile(RenderTrace.FINISH, this, task.key, task.order, task.running ? 1 : 0);
         if (!task.running) task.releaseReservation();
         synchronized (pending) {
             pending.remove(task.key, task);
@@ -830,26 +993,30 @@ public final class TileRenderer implements AutoCloseable {
         final float renderScale;
         final Rect source;
         final boolean speculative;
-        final long epoch;
+        final boolean coarse;
+        volatile long epoch;
+        final long admittedPressure;
         final long lifecycle;
         final long reservation;
-        final int priority;
+        int priority;
         final long queuedAt;
         final AtomicBoolean finished = new AtomicBoolean();
         final AtomicBoolean reservationReleased = new AtomicBoolean();
         volatile boolean seenVisible;
         volatile boolean running;
 
-        TileTask(TileKey key, int pageIndex, int sample, float renderScale,
-                Rect source, boolean speculative, long epoch, long reservation, int priority, boolean coarse) {
+        TileTask(TileKey key, Rect source, boolean speculative, long epoch, long reservation, int priority, boolean coarse) {
             super(speculative ? 3 : coarse ? 1 : 2);
             this.key = key;
-            this.pageIndex = pageIndex;
-            this.sample = sample;
-            this.renderScale = renderScale;
+            this.pageIndex = key.page();
+            this.sample = key.sample();
+            this.renderScale = key.renderScale();
             this.source = source;
             this.speculative = speculative;
+            this.coarse = coarse;
             this.epoch = epoch;
+            this.admittedPressure = speculative && tuning.prioritized
+                    ? renderCoordinator.pressureGeneration() : -1;
             this.lifecycle = lifecycleGeneration;
             this.reservation = reservation;
             this.priority = priority;
@@ -883,10 +1050,17 @@ public final class TileRenderer implements AutoCloseable {
                 synchronized (pending) {
                     if (!current() || (!speculative && !visibleKeys.contains(key))) return;
                     running = true;
+                    if (trace != null) trace.tile(RenderTrace.DISPATCH, TileRenderer.this, key, order, 0);
                 }
                 if (speculative) {
-                    if (!prefetchGeneration.isCurrent(epoch) ||
-                            !renderCoordinator.beginSpeculativeDecode()) return;
+                    if (!prefetchGeneration.isCurrent(epoch)) {
+                        if (trace != null) trace.tile(RenderTrace.STALE, TileRenderer.this, key, order, 0);
+                        return;
+                    }
+                    if (!renderCoordinator.beginSpeculativeDecode()) {
+                        if (trace != null) trace.tile(RenderTrace.DENIED, TileRenderer.this, key, order, RenderTrace.ADMISSION);
+                        return;
+                    }
                     slot = true;
                 }
                 if (speculative && !seenVisible && !archive.supportsRenderedTiles() &&
@@ -897,6 +1071,7 @@ public final class TileRenderer implements AutoCloseable {
                                 refusedPrefetch.add(key);
                                 deferredDecoderPrefetch.add(key);
                             }
+                            if (trace != null) trace.tile(RenderTrace.DENIED, TileRenderer.this, key, order, RenderTrace.DECODER);
                             if (metrics != null) metrics.decoderDenied();
                             return;
                         }
@@ -909,9 +1084,11 @@ public final class TileRenderer implements AutoCloseable {
                         throw new OutOfMemoryError("Session pixel budget exhausted");
                     }
                 }
+                if (trace != null) trace.tile(RenderTrace.START, TileRenderer.this, key, order, 0);
                 Bitmap decoded = decodeTile(pageIndex, sample, renderScale, source);
+                if (trace != null) trace.tile(RenderTrace.DECODED, TileRenderer.this, key, order, 0);
                 if (decoded == null) throw new IOException("Decoder returned no bitmap.");
-                if (metrics != null) metrics.decode(speculative,
+                if (metrics != null) metrics.decode(speculative, coarse,
                         android.os.SystemClock.elapsedRealtimeNanos() - started, started - queuedAt);
                 synchronized (pending) {
                     if (current() && (speculative || visibleKeys.contains(key))) {
@@ -928,6 +1105,8 @@ public final class TileRenderer implements AutoCloseable {
                                         }
                                     });
                             if (!current || !adopted[0]) {
+                                if (trace != null) trace.tile(current ? RenderTrace.DENIED : RenderTrace.STALE,
+                                        TileRenderer.this, key, order, RenderTrace.PUBLICATION);
                                 if (metrics != null && !current) metrics.stale();
                                 if (current && tuning.boundedAdmission() && (!tuning.prioritized ||
                                         renderCoordinator.planned(TileRenderer.this, key))) synchronized (pending) {
@@ -943,14 +1122,21 @@ public final class TileRenderer implements AutoCloseable {
                             long reserved = outputReservation;
                             outputReservation = 0;
                             tiles.put(key, decoded, reserved);
+                            if (coarse) preparedCoarse.add(key);
                             visibleFailures.remove(key);
                             errorReported = false;
                             if (metrics != null) metrics.published(decoded.getAllocationByteCount());
-                            mainHandler.post(invalidator);
+                            // A promoted prefetch already wakes the canvas in finally,
+                            // including late promotion and unsuccessful publication.
+                            if (!speculative) scheduleRedraw();
                         }
-                    } else if (decoded != null) decoded.recycle();
+                    } else if (decoded != null) {
+                        if (trace != null) trace.tile(RenderTrace.STALE, TileRenderer.this, key, order, 0);
+                        decoded.recycle();
+                    }
                 }
             } catch (OutOfMemoryError error) {
+                if (trace != null) trace.tile(RenderTrace.FAILED, TileRenderer.this, key, order, 0);
                 if (metrics != null) metrics.failure();
                 synchronized (pending) {
                     if (current()) {
@@ -973,6 +1159,7 @@ public final class TileRenderer implements AutoCloseable {
                     }
                 }
             } catch (IOException | RuntimeException error) {
+                if (trace != null) trace.tile(RenderTrace.FAILED, TileRenderer.this, key, order, 0);
                 if (metrics != null) metrics.failure();
                 if (speculative && tuning.boundedAdmission()) {
                     synchronized (pending) {
@@ -989,7 +1176,7 @@ public final class TileRenderer implements AutoCloseable {
                 if (outputReservation != 0) renderCoordinator.releaseDecode(outputReservation);
                 releaseReservation();
                 if (slot) renderCoordinator.endSpeculativeDecode();
-                if (speculative && seenVisible && !closed) mainHandler.post(invalidator);
+                if (speculative && seenVisible && !closed) scheduleRedraw();
                 completeTask(this);
                 if (tuning.refill && (slot || !speculative)) {
                     renderCoordinator.workFinished();
@@ -1075,26 +1262,46 @@ public final class TileRenderer implements AutoCloseable {
 
     private void discardVisibleTiles() { tiles.evictAll(); }
 
-    private java.util.List<Map.Entry<TileKey, Bitmap>> cachedFallbacks(int page, int sample,
-            float renderScale, boolean rendered) {
-        Map<TileKey, Bitmap> cached = renderCoordinator.snapshot(this);
-        cached.putAll(tiles.snapshot());
-        java.util.List<Map.Entry<TileKey, Bitmap>> result = new ArrayList<>();
+    private record Fallback(float scale, Bitmap bitmap, Rect source, RectF target) { }
+
+    private java.util.List<Fallback> cachedFallbacks(FramePage frame, float scale, boolean rendered) {
+        Map<TileKey, Bitmap> cached = tiles.fallbacks(frame.request.page, frame.info.width,
+                frame.info.height, scale);
+        java.util.List<Fallback> result = new ArrayList<>();
+        RectF dest = frame.request.destination;
+        float display = frame.region.displayScale;
         for (Map.Entry<TileKey, Bitmap> entry : cached.entrySet()) {
-            if (entry.getKey().page() == page && matchesPageDimensions(entry.getKey()) &&
-                    (rendered ? entry.getKey().renderScale() != renderScale : entry.getKey().sample() != sample) &&
-                    !entry.getValue().isRecycled()) result.add(entry);
+            TileKey tile = entry.getKey();
+            int edge = rendered ? RenderedTilePolicy.sourceTileSize(tile.renderScale())
+                    : RASTER_TILE_SIZE * tile.sample();
+            int x = tile.x() * edge, y = tile.y() * edge;
+            if (x >= frame.region.right || y >= frame.region.bottom ||
+                    x + edge <= frame.region.left || y + edge <= frame.region.top) continue;
+            Rect source = new Rect(x, y, Math.min(tile.width(), x + edge), Math.min(tile.height(), y + edge));
+            RectF target = new RectF(dest.left + x * display, dest.top + y * display,
+                    dest.left + source.right * display, dest.top + source.bottom * display);
+            result.add(new Fallback(tile.renderScale(), entry.getValue(), source, target));
         }
-        // Coarse pixels fill gaps first; finer cached tiles can then replace them.
-        result.sort((first, second) -> rendered
-                ? Float.compare(first.getKey().renderScale(), second.getKey().renderScale())
-                : Integer.compare(second.getKey().sample(), first.getKey().sample()));
+        // Paint coarse coverage first and overlay the finer resident pixels.
+        result.sort((first, second) -> Float.compare(first.scale, second.scale));
         return result;
     }
 
-    private double drawCachedFallback(Canvas canvas, PageInfo page, RectF pageDestination,
-            RectF visible, RectF requestedDestination, Rect requestedSource,
-            java.util.List<Map.Entry<TileKey, Bitmap>> cached, boolean rendered) {
+    /** Prefer visible holes over sharpening a tile already covered by a cached parent.
+     * Keep the ranking independent of the benchmark's exact coverage calculation. */
+    private static float gapPriority(Rect source, RectF target, RectF visible, java.util.List<Fallback> cached) {
+        for (Fallback tile : cached) {
+            if (tile.source.contains(source)) return 0;
+        }
+        float width = Math.min(target.right, visible.right) - Math.max(target.left, visible.left);
+        float height = Math.min(target.bottom, visible.bottom) - Math.max(target.top, visible.top);
+        return Math.max(0, width) * Math.max(0, height);
+    }
+
+    private double drawCachedFallback(Canvas canvas, FramePage frame, RectF requestedDestination,
+            Rect requestedSource, java.util.List<Fallback> cached) {
+        RectF visible = frame.visible;
+        RectF pageDestination = frame.request.destination;
         if (cached.isEmpty()) return 0;
         // Diagnostics only. Union in integer source coordinates prevents double-counting
         // overlapping coarse/fine fallback tiles; project and clip to the actual viewport.
@@ -1102,22 +1309,12 @@ public final class TileRenderer implements AutoCloseable {
         int saved = canvas.save();
         canvas.clipRect(visible);
         canvas.clipRect(requestedDestination);
-        float scale = pageDestination.width() / page.width;
-        for (Map.Entry<TileKey, Bitmap> entry : cached) {
-            TileKey address = entry.getKey();
-            int edge = rendered ? RenderedTilePolicy.sourceTileSize(address.renderScale())
-                    : RASTER_TILE_SIZE * address.sample();
-            int left = address.x() * edge;
-            int top = address.y() * edge;
-            RectF target = new RectF(pageDestination.left + left * scale,
-                    pageDestination.top + top * scale,
-                    pageDestination.left + Math.min(page.width, left + edge) * scale,
-                    pageDestination.top + Math.min(page.height, top + edge) * scale);
-            if (RectF.intersects(target, requestedDestination) && RectF.intersects(target, visible)) {
-                canvas.drawBitmap(entry.getValue(), null, target, imagePaint);
+        float scale = frame.region.displayScale;
+        for (Fallback tile : cached) {
+            if (RectF.intersects(tile.target, requestedDestination)) {
+                canvas.drawBitmap(tile.bitmap, null, tile.target, imagePaint);
                 if (coverage != null) {
-                    Rect covered = new Rect(left, top, Math.min(page.width, left + edge),
-                            Math.min(page.height, top + edge));
+                    Rect covered = new Rect(tile.source);
                     if (covered.intersect(requestedSource)) coverage.op(covered, Region.Op.UNION);
                 }
             }

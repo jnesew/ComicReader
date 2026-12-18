@@ -5,7 +5,9 @@ plugins {
 def comicViewerVersionCode = providers.gradleProperty('comicViewerVersionCode').get().toInteger()
 def comicViewerVersionName = providers.gradleProperty('comicViewerVersionName').get()
 
-def unsignedRelease = providers.gradleProperty('comicViewerUnsignedRelease').orElse('false').get().toBoolean()
+// Hybrid releases are signed after independent unsigned builds have matched.
+def unsignedRelease = providers.gradleProperty('comicViewerHybridFromCode').isPresent() ||
+        providers.gradleProperty('comicViewerUnsignedRelease').orElse('false').get().toBoolean()
 def signingProperties = new Properties()
 def configuredSigningProperties = System.getenv('COMICVIEWER_SIGNING_PROPERTIES')
 def signingPropertiesFile = configuredSigningProperties
@@ -15,7 +17,7 @@ if (!unsignedRelease && configuredSigningProperties && !signingPropertiesFile.ex
     throw new GradleException(
             "COMICVIEWER_SIGNING_PROPERTIES does not exist: ${signingPropertiesFile}")
 }
-if (signingPropertiesFile.exists()) {
+if (!unsignedRelease && signingPropertiesFile.exists()) {
     signingPropertiesFile.withInputStream { signingProperties.load(it) }
 }
 
@@ -75,6 +77,8 @@ android {
             matchingFallbacks = ['debug']
         }
         release {
+            // release.json records provenance so signing the Git commit preserves the tested APK.
+            vcsInfo.include = false
             if (!unsignedRelease && releaseSigningConfigured) {
                 signingConfig = signingConfigs.localRelease
             }
@@ -104,6 +108,17 @@ android {
         }
     }
 
+    sourceSets {
+        androidTest.java.srcDir 'src/renderDiagnostics/java'
+        renderBench.java.srcDir 'src/renderDiagnostics/java'
+        if (providers.gradleProperty('includeBenchOrigin').isPresent()) {
+            renderBench.java.srcDir 'src/renderBenchOrigin/java'
+            renderBench.java.srcDir layout.buildDirectory.dir('generated/benchOrigin/java')
+        } else {
+            renderBench.java.srcDir 'src/renderBenchNoOrigin/java'
+        }
+    }
+
     buildFeatures { buildConfig = true }
 
     compileOptions {
@@ -129,6 +144,17 @@ androidComponents {
             output.versionCode.set(providers.gradleProperty('comicViewerBenchVersionCode').map { it.toInteger() })
         }
     }
+}
+
+if (providers.gradleProperty('includeBenchOrigin').isPresent()) {
+    def prepareOrigin = tasks.register('prepareBenchOrigin', Exec) {
+        workingDir rootProject.projectDir
+        commandLine 'python3', 'scripts/prepare-render-origin.py'
+        inputs.file rootProject.file('scripts/prepare-render-origin.py')
+        inputs.files fileTree('src/renderBench/java')
+        outputs.dir layout.buildDirectory.dir('generated/benchOrigin/java')
+    }
+    tasks.matching { it.name == 'preRenderBenchBuild' }.configureEach { dependsOn prepareOrigin }
 }
 
 dependencies {

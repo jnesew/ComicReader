@@ -77,13 +77,17 @@ final class LibraryGridAdapter extends BaseAdapter {
 
     @Override
     public View getView(int position, View convertView, ViewGroup parent) {
+        CardHolder previous = convertView == null ? null : (CardHolder) convertView.getTag();
+        // Series rows can recycle cards across size changes. Height, text and progress
+        // placement are all fixed when the card is built.
         CardHolder holder;
-        if (convertView == null) {
+        if (previous == null || previous.density != gridDensity) {
+            if (previous != null) covers.unbindCover(previous.cover);
             holder = createCard();
             convertView = holder.root;
             convertView.setTag(holder);
         } else {
-            holder = (CardHolder) convertView.getTag();
+            holder = previous;
         }
         holder.title.setLines(Math.max(1, titleDisplay.titleLines));
         holder.title.setVisibility(titleDisplay == LibraryTitleDisplay.COVER_ONLY ? View.GONE : View.VISIBLE);
@@ -342,10 +346,11 @@ final class LibraryGridAdapter extends BaseAdapter {
         status.addView(progress, progressParams);
         root.addView(status, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return new CardHolder(root, cover, title, issue, options, details, progress);
+        return new CardHolder(density, root, cover, title, issue, options, details, progress);
     }
 
     private static final class CardHolder {
+        final LibraryGridDensity density;
         final LinearLayout root;
         final ImageView cover;
         final TextView title;
@@ -353,8 +358,9 @@ final class LibraryGridAdapter extends BaseAdapter {
         final ImageButton options;
         final TextView details;
         final ProgressBar progress;
-        CardHolder(LinearLayout root, ImageView cover, TextView title, TextView issue,
+        CardHolder(LibraryGridDensity density, LinearLayout root, ImageView cover, TextView title, TextView issue,
                 ImageButton options, TextView details, ProgressBar progress) {
+            this.density = density;
             this.root = root;
             this.cover = cover;
             this.title = title;

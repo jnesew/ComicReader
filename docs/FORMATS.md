@@ -28,7 +28,7 @@ is ambiguous.
 Marked nonzero CBZ covers are refreshed when opened or imported, so a cover cached by an older
 reader does not hide a newly recognized `FrontCover` hint.
 
-Publication fields are cached in schema 13's `publication_metadata` table as bounded JSON keyed by
+The `publication_metadata` table caches publication fields as bounded JSON keyed by
 canonical comic URI. The existing background metadata worker refreshes older imports after migration.
 The cache follows proven source relinks and exact duplicate merges and is removed when a title is
 forgotten. Failed opens do not erase an existing cache, and late metadata writes cannot recreate a
@@ -68,7 +68,7 @@ bookmark list if the identities return. Providers may change identities when fil
 moved; no filename-based reconnection or duplicate merging is attempted. Explicit read status,
 favorites, title edits, and series choices survive manifest refreshes.
 
-Schema 12 adds only `image_folders` and `image_folder_bookmarks`; the existing progress, bookmark,
-source, and page-index column meanings remain unchanged. Forgetting a folder comic removes its
-library state and cached cover without modifying source images. A shared tree grant is retained
-while the same tree is still a configured library folder or a manually imported folder comic.
+The `image_folders` and `image_folder_bookmarks` tables store folder-specific data.
+Forgetting a folder comic removes its library state and cached cover without modifying
+source images. The reader retains a shared tree grant while the same tree is still a
+configured library folder or a manually imported folder comic.

@@ -73,8 +73,6 @@
     <string name="title_remove_favorite">Poista sarjakuva suosikeista</string>
     <string name="title_add_favorite_named">Lisää %1$s suosikkeihin</string>
     <string name="title_remove_favorite_named">Poista %1$s suosikeista</string>
-    <string name="title_added_favorite">”%1$s” lisättiin suosikkeihin</string>
-    <string name="title_removed_favorite">”%1$s” poistettiin suosikeista</string>
     <string name="series_cover_description">Sarjan %1$s kansi</string>
     <plurals name="series_issue_count">
         <item quantity="one">%1$d numero</item>
@@ -163,6 +161,8 @@
     <string name="reader_page_label">Sivu %1$d / %2$d</string>
     <string name="reader_page_range_label">Sivut %1$d–%2$d / %3$d</string>
     <string name="reader_page_slider">Sivun liukusäädin</string>
+    <string name="reader_preview_open">Avaa napauttamalla</string>
+    <string name="reader_open_page">Avaa sivu %1$d</string>
     <string name="reader_preview_unavailable">Esikatselu ei ole saatavilla</string>
     <string name="reader_page_fit_zoom_menu">Sovituksen ja zoomauksen valikko</string>
     <string name="reader_layout_single">Yksi sivu</string>
@@ -177,7 +177,6 @@
     <string name="reader_zoom_out">Loitonna</string>
     <string name="reader_width_percent">%1$d %% leveydestä</string>
     <string name="reader_lock_zoom_gestures">Lukitse zoomauseleet</string>
-    <string name="reader_unlock_zoom_gestures">Poista zoomauseleiden lukitus</string>
     <string name="reader_zoom_locked_label">%1$s · 🔒</string>
     <string name="reader_zoom_locked_description">Sovituksen ja zoomauksen valikko. Zoomaus nipistämällä ja kaksoisnapauttamalla on lukittu.</string>
     <string name="reader_open_another">Lisää tai avaa sarjakuvia</string>
@@ -191,6 +190,8 @@
     <string name="reader_hardware_shortcuts">Näppäinoikotiet</string>
     <string name="reader_hide_controls">Piilota säätimet</string>
     <string name="reader_reading_direction">Lukusuunta</string>
+    <string name="reader_series_default">Sarjan oletus</string>
+    <string name="reader_use_series_default">Sarja (%1$s)</string>
     <string name="reader_use_global_default">Käytä yleistä oletusta</string>
     <string name="reading_direction_message">Automaattinen seuraa EPUB-tiedoston metatietoja ja käyttää CBZ-, ZIP- ja PDF-tiedostoissa suuntaa vasemmalta oikealle.</string>
     <string name="reading_direction_auto">Automaattinen</string>
@@ -198,8 +199,6 @@
     <string name="reading_direction_right_to_left">Oikealta vasemmalle</string>
     <string name="reader_add_bookmark">Lisää sivun kirjanmerkki</string>
     <string name="reader_remove_bookmark">Poista sivun kirjanmerkki</string>
-    <string name="reader_bookmarked_page">Sivu %1$d lisättiin kirjanmerkkeihin</string>
-    <string name="reader_removed_bookmark">Kirjanmerkki poistettiin</string>
     <string name="reader_jump_message">Valitse sivu väliltä 1–%1$d.</string>
     <string name="reader_page_range_error">Käytä väliä 1–%1$d</string>
     <string name="reader_page_number_error">Anna sivunumero</string>
@@ -216,10 +215,12 @@
     <string name="option_volume_navigation">Navigointi äänenvoimakkuusnäppäimillä</string>
     <string name="option_remember_zoom">Muista zoomaus sarjakuvittain</string>
     <string name="option_default_zoom">Oletuszoomaus</string>
-    <string name="option_default_zoom_description">Käytetään, kun sarjakuvalla ei ole muistettua zoomausta tai sarjakuvakohtainen zoomausmuisti on pois käytöstä. Jatkuva vieritys sovitetaan leveyteen.</string>
+    <string name="option_default_zoom_description">Käytetään, kun muistettua zoomausta tai sarjan oletusta ei ole käytössä. Jatkuva vieritys sovitetaan leveyteen.</string>
     <string name="option_default_zoom_app">Sovelluksen oletus (sovita leveyteen)</string>
     <string name="option_default_layout">Sivuasettelun oletus</string>
     <string name="option_default_direction">Lukusuunnan oletus</string>
+    <string name="option_advanced">Lisäasetukset</string>
+    <string name="option_hide_advanced">Piilota lisäasetukset</string>
     <string name="option_buffering">Sivujen esilataus</string>
     <string name="option_buffering_description">Laitteen oletus on Tavallinen alle 4 Gt:n RAM-muistilla, Lisätty vähintään 4 Gt:lla ja Suuri vähintään 8 Gt:lla. Sivujen valmistelu keskeytyy, kun muistia on vähän.</string>
     <string name="buffering_device_default">Laitteen oletus</string>

@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import sys
+import tempfile
 import zipfile
 
 
@@ -35,6 +36,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Check Python dependency compatibility only.")
     parser.add_argument("--apksigner", type=Path)
+    parser.add_argument("--exact", action="store_true", help="Require a byte-identical reconstructed APK.")
     parser.add_argument("signed_apk", nargs="?")
     parser.add_argument("unsigned_apk", nargs="?")
     args = parser.parse_args()
@@ -50,7 +52,14 @@ def main():
     try:
         copier.do_compare(args.signed_apk, args.unsigned_apk, unsigned=True,
                           verify_cmd=(str(args.apksigner.resolve()), "verify"))
-    except (copier.APKSigCopierError, OSError, zipfile.BadZipFile) as error:
+        if args.exact:
+            with tempfile.TemporaryDirectory() as work:
+                copied = Path(work) / "rebuilt.apk"
+                copier.do_copy(args.signed_apk, args.unsigned_apk, str(copied),
+                               copier.AUTO, exclude=copier.exclude_default)
+                if copied.read_bytes() != Path(args.signed_apk).read_bytes():
+                    raise RuntimeError("Reconstructed APK differs from the original signed bytes")
+    except (copier.APKSigCopierError, OSError, RuntimeError, zipfile.BadZipFile) as error:
         print(f"Signature-aware comparison failed: {error}", file=sys.stderr)
         return 1
     return 0

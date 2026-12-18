@@ -2,7 +2,7 @@ package io.github.jnesew.comicviewer.render;
 
 import java.util.IdentityHashMap;
 import java.util.Map;
-import java.util.PriorityQueue;
+import java.util.ArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -11,7 +11,9 @@ import java.util.concurrent.atomic.AtomicLong;
 /** One session queue; a document's native work and cleanup always execute serially. */
 final class RenderScheduler {
     private static final AtomicLong sequence = new AtomicLong();
-    private final PriorityQueue<Entry> queued = new PriorityQueue<>();
+    // Dispatch already scans for idle owners. A list also lets a queued tile change
+    // its screen coverage without leaving a stale position in a heap.
+    private final ArrayList<Entry> queued = new ArrayList<>();
     private final Map<Object, Thread> running = new IdentityHashMap<>();
     private final int concurrency;
     private final ThreadPoolExecutor workers;
@@ -32,6 +34,7 @@ final class RenderScheduler {
 
     abstract static class Work implements Runnable {
         final int priority;
+        volatile float gapArea;
         final long order = sequence.incrementAndGet();
         Work(int priority) { this.priority = priority; }
     }
@@ -83,7 +86,9 @@ final class RenderScheduler {
     private record Entry(Object owner, Work work) implements Comparable<Entry> {
         @Override public int compareTo(Entry other) {
             int priority = Integer.compare(work.priority, other.work.priority);
-            return priority != 0 ? priority : Long.compare(work.order, other.work.order);
+            if (priority != 0) return priority;
+            int area = Float.compare(other.work.gapArea, work.gapArea);
+            return area != 0 ? area : Long.compare(work.order, other.work.order);
         }
     }
 }

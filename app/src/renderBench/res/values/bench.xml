@@ -1,5 +1,10 @@
 <resources>
     <string name="bench_app_name">PComics Render Bench</string>
+    <string name="bench_round3">Round 3 · experiments</string>
+    <string name="bench_comparison">Round 3 · origin + experiments</string>
+    <string name="bench_experiments">Experiments · three isolated comparisons</string>
+    <string name="bench_comprehensive">Comprehensive · includes Round 3</string>
+    <string name="bench_diagnostics">Diagnostics · gaps, cache trims and recovery</string>
     <string name="bench_scrolling">Fast scroll: uncovered tiles and preparation</string>
     <string name="bench_candidate">Reader comparison: priority and bounded reuse</string>
     <string name="bench_candidate_sustained">Reader comparison: sustained sessions</string>
@@ -10,13 +15,13 @@
     <string name="bench_quick">Quick comparison (about 3–5 minutes)</string>
     <string name="bench_full">Individual changes (about 10–20 minutes)</string>
     <string name="bench_soak">Repeated comparison (about 8–15 minutes)</string>
-    <string name="bench_smoke">Smoke check</string>
+    <string name="bench_case">%1$s%2$s</string>
     <string name="bench_run">Run comparison</string>
     <string name="bench_stop">Stop</string>
-    <string name="bench_export">Export results ZIP</string>
+    <string name="bench_export">Export all results ZIP (%1$d)</string>
     <string name="bench_fixtures">Export synthetic comics ZIP</string>
     <string name="bench_os_hint">OS distribution label (optional)</string>
-    <string name="bench_ready">Ready. Results stay on this device until you export them.</string>
+    <string name="bench_ready">Round 3 runs two passes with reversed policy order. Export all results once the last stage finishes.</string>
     <string name="bench_running">Preparing / running: %1$s</string>
     <string name="bench_finished">Run finished. %1$s</string>
     <string name="bench_incomplete">Previous run may be incomplete. Export includes its last saved checkpoint.</string>

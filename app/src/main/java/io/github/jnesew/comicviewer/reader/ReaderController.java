@@ -2,11 +2,13 @@ package io.github.jnesew.comicviewer.reader;
 import android.app.Activity;
 import android.net.Uri;
 import android.view.KeyEvent;
+import android.view.Menu;
 import android.view.View;
 import android.widget.PopupMenu;
 import android.widget.Toast;
 import io.github.jnesew.comicviewer.data.ReaderPreferences;
 import io.github.jnesew.comicviewer.document.ComicDocument;
+import io.github.jnesew.comicviewer.model.OpeningZoomPolicy;
 import io.github.jnesew.comicviewer.model.ReadingDirection;
 import io.github.jnesew.comicviewer.model.ReaderDefaults;
 import io.github.jnesew.comicviewer.model.ReadingProgress;
@@ -15,7 +17,6 @@ import io.github.jnesew.comicviewer.render.PagePreviewLoader;
 import io.github.jnesew.comicviewer.ui.dialog.ReaderOptionsDialog;
 import io.github.jnesew.comicviewer.ui.dialog.ComicDetailsDialog;
 import io.github.jnesew.comicviewer.ui.dialog.ReaderNavigationDialogs;
-import io.github.jnesew.comicviewer.ui.dialog.VisualPageJumpDialog;
 import io.github.jnesew.comicviewer.ui.ReaderScreen;
 import io.github.jnesew.comicviewer.util.SeriesNavigator;
 import java.util.List;
@@ -40,6 +41,14 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
     }
     @Override public void onHome() { host.onHome(); }
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (session.reader != null && session.reader.navigating()) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) session.reader.dismissPageNavigation();
+                return true;
+            }
+            // Let the focused slider, thumbnail or number button handle keyboard input.
+            return false;
+        }
         if (session.readerActive && session.document() != null && session.preferences.volumeNavigation() &&
                 (event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN || event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
@@ -103,21 +112,10 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
         navigate(1);
     }
 
-    @Override
-    public void onSeek(int targetPage) {
+    private void onSeek(int targetPage) {
         if (session.document() == null || session.document().isUnavailable()) return;
         session.reader.canvas.showPage(clamp(targetPage, 0, session.document().count() - 1), 0f);
         session.reader.keepChromeAwake();
-    }
-
-    @Override
-    public void onPagePreviewRequested(int page) {
-        if (session.pagePreviewLoader != null) session.pagePreviewLoader.request(page);
-    }
-
-    @Override
-    public void onPagePreviewCancelled() {
-        if (session.pagePreviewLoader != null) session.pagePreviewLoader.cancel();
     }
 
     @Override
@@ -125,10 +123,6 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
         if (session.document() == null || session.document().isUnavailable()) return;
         boolean added = session.database.toggleBookmark(session.document().key(), session.reader.canvas.page());
         session.reader.updateBookmark(added);
-        Toast.makeText(context,
-                added ? context.getString(R.string.reader_bookmarked_page, session.reader.canvas.page() + 1)
-                        : context.getString(R.string.reader_removed_bookmark),
-                Toast.LENGTH_SHORT).show();
     }
 
     @Override public void onIssueDetails() {
@@ -145,20 +139,12 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
 
     @Override
     public void onLayoutMenu(View anchor) {
-        PopupMenu menu = new PopupMenu(context, anchor);
-        menu.getMenu().add(0, 4, 0, R.string.reader_use_global_default)
-                .setCheckable(true)
-                .setChecked(session.progress() != null && !session.progress().readingModeOverride)
-                .setOnMenuItemClickListener(item -> {
-                    changeReadingLayout(session.preferences.defaultReadingLayout(), false);
-                    return true;
-                });
-        addLayoutChoice(menu, 1, R.string.reader_layout_single, ComicCanvasView.SINGLE);
-        addLayoutChoice(menu, 2, R.string.reader_layout_spread, ComicCanvasView.SPREAD);
-        addLayoutChoice(menu, 3, R.string.reader_layout_continuous, ComicCanvasView.CONTINUOUS);
-        menu.getMenu().setGroupCheckable(0, true, true);
+        ReadingProgress issue = session.progress();
         ComicDocument selected = session.document();
-        if (selected != null && !selected.isUnavailable() && !selected.supportsRenderedTiles() &&
+        if (issue == null || selected == null || selected.isUnavailable()) return;
+        PopupMenu menu = new PopupMenu(context, anchor);
+        addLayoutChoices(menu.getMenu(), issue, false);
+        if (!selected.supportsRenderedTiles() &&
                 ComicCanvasView.SINGLE.equals(session.reader.canvas.readingMode())) {
             menu.getMenu().add(1, 5, 5, R.string.reader_split_wide_pages)
                     .setCheckable(true)
@@ -174,50 +160,72 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
                         return true;
                     });
         }
+        if (issue.seriesId > 0) {
+            Menu defaults = menu.getMenu().addSubMenu(2, 0, 6, R.string.reader_series_default);
+            addLayoutChoices(defaults, issue, true);
+        }
         menu.show();
     }
 
-    private void addLayoutChoice(
-            PopupMenu menu, int itemId, int label, String readingMode) {
-        menu.getMenu().add(0, itemId, itemId, label)
-                .setCheckable(true)
-                .setChecked(session.progress() != null && session.progress().readingModeOverride &&
-                        readingMode.equals(session.reader.canvas.readingMode()))
+    private void addLayoutChoices(Menu menu, ReadingProgress issue, boolean series) {
+        String selected = series ? issue.seriesLayout : issue.readingModeOverride ? issue.readingMode : "";
+        String inherited = context.getString(R.string.reader_use_global_default);
+        if (!series && issue.seriesId > 0) {
+            String layout = issue.seriesLayout.isEmpty() ? session.preferences.defaultReadingLayout() : issue.seriesLayout;
+            inherited = context.getString(R.string.reader_use_series_default,
+                    context.getString(ReaderScreen.layoutLabel(layout)));
+        }
+        addLayoutChoice(menu, issue, series, selected, "", inherited);
+        for (String mode : new String[]{ComicCanvasView.SINGLE, ComicCanvasView.SPREAD, ComicCanvasView.CONTINUOUS}) {
+            addLayoutChoice(menu, issue, series, selected, mode, context.getString(ReaderScreen.layoutLabel(mode)));
+        }
+        menu.setGroupCheckable(0, true, true);
+    }
+
+    private void addLayoutChoice(Menu menu, ReadingProgress issue, boolean series,
+            String selected, String mode, String label) {
+        menu.add(label).setCheckable(true).setChecked(mode.equals(selected))
                 .setOnMenuItemClickListener(item -> {
-                    changeReadingLayout(readingMode, true);
+                    if (session.progress() == issue) changeReadingLayout(mode, series);
                     return true;
                 });
     }
 
-    private void changeReadingLayout(String readingMode, boolean overridden) {
-        if (session.document() == null || session.progress() == null) return;
-        String mode = ReaderDefaults.normalizeLayout(readingMode);
-        session.progress().readingModeOverride = overridden;
-        session.progress().readingMode = mode;
-        session.database.setReadingMode(session.document().key(), mode, overridden);
-        if (!ComicCanvasView.CONTINUOUS.equals(mode) && session.reader.canvas.isContinuous()) {
-            session.continuous.leaveContinuousSession(mode);
+    private void changeReadingLayout(String mode, boolean series) {
+        ReadingProgress issue = session.progress();
+        if (session.document() == null || issue == null || session.document().isUnavailable()) return;
+        if (series) {
+            if (!session.database.setSeriesLayout(issue.uri, issue.seriesId, mode)) return;
+            issue.seriesLayout = mode;
+            issue.readingModeOverride = false;
         } else {
-            session.reader.canvas.setReadingMode(mode);
-            if (ComicCanvasView.CONTINUOUS.equals(mode)) session.continuous.beginContinuousSession();
+            issue.readingModeOverride = !mode.isEmpty();
+            if (issue.readingModeOverride) issue.readingMode = mode;
+            session.database.setReadingMode(issue.uri, ReaderDefaults.layout(issue,
+                    session.preferences.defaultReadingLayout()), issue.readingModeOverride);
         }
-        session.reader.updateMode(session.reader.canvas.readingMode());
-        session.saves.scheduleSave();
+        session.applyLayout();
         session.reader.keepChromeAwake();
     }
 
     @Override
     public void onFitMenu(View anchor) {
         PopupMenu menu = new PopupMenu(context, anchor);
-        menu.getMenu().add(R.string.reader_fit_width).setOnMenuItemClickListener(item -> {
-            session.reader.canvas.fitWidth();
-            return true;
-        });
-        menu.getMenu().add(R.string.reader_fit_page).setEnabled(!session.reader.canvas.isContinuous())
+        String zoom = session.reader.canvas.zoomMode();
+        boolean width = ComicCanvasView.FIT_WIDTH.equals(zoom) ||
+                (session.reader.canvas.isContinuous() && session.reader.canvas.zoom() == 1f);
+        menu.getMenu().add(1, 0, 0, R.string.reader_fit_width).setChecked(width)
+                .setOnMenuItemClickListener(item -> {
+                    session.reader.canvas.fitWidth();
+                    return true;
+                });
+        menu.getMenu().add(1, 0, 0, R.string.reader_fit_page)
+                .setChecked(ComicCanvasView.FIT_PAGE.equals(zoom)).setEnabled(!session.reader.canvas.isContinuous())
                 .setOnMenuItemClickListener(item -> {
                     session.reader.canvas.fitPage();
                     return true;
                 });
+        menu.getMenu().setGroupCheckable(1, true, true);
         menu.getMenu().add(R.string.reader_actual_size).setOnMenuItemClickListener(item -> {
             session.reader.canvas.actualSize();
             return true;
@@ -231,9 +239,8 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
             return true;
         });
         boolean gesturesLocked = session.reader.canvas.zoomGesturesLocked();
-        menu.getMenu().add(gesturesLocked
-                ? R.string.reader_unlock_zoom_gestures
-                : R.string.reader_lock_zoom_gestures).setOnMenuItemClickListener(item -> {
+        menu.getMenu().add(R.string.reader_lock_zoom_gestures)
+                .setCheckable(true).setChecked(gesturesLocked).setOnMenuItemClickListener(item -> {
                     boolean locked = !session.reader.canvas.zoomGesturesLocked();
                     session.reader.canvas.setZoomGesturesLocked(locked);
                     if (session.progress() != null) session.progress().zoomGesturesLocked = locked;
@@ -242,7 +249,30 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
                     session.saves.scheduleSave();
                     return true;
                 });
+        ReadingProgress issue = session.progress();
+        if (issue != null && issue.seriesId > 0 && !session.reader.canvas.isContinuous()
+                && session.document() != null && !session.document().isUnavailable()) {
+            Menu defaults = menu.getMenu().addSubMenu(R.string.reader_series_default);
+            addSeriesZoom(defaults, issue, OpeningZoomPolicy.APP_DEFAULT, R.string.reader_use_global_default);
+            addSeriesZoom(defaults, issue, OpeningZoomPolicy.FIT_WIDTH, R.string.reader_fit_width);
+            addSeriesZoom(defaults, issue, OpeningZoomPolicy.FIT_PAGE, R.string.reader_fit_page);
+            defaults.setGroupCheckable(0, true, true);
+        }
         menu.show();
+    }
+
+    private void addSeriesZoom(Menu menu, ReadingProgress issue, String mode, int label) {
+        menu.add(label).setCheckable(true).setChecked(mode.equals(issue.seriesZoom))
+                .setOnMenuItemClickListener(item -> {
+                    if (session.progress() != issue || session.reader.canvas.isContinuous()
+                            || !session.database.setSeriesZoom(issue.uri, issue.seriesId, mode)) return true;
+                    issue.seriesZoom = mode;
+                    String fit = OpeningZoomPolicy.defaultMode(issue, session.preferences.defaultZoomMode());
+                    if (OpeningZoomPolicy.FIT_PAGE.equals(fit)) session.reader.canvas.fitPage();
+                    else session.reader.canvas.fitWidth();
+                    session.reader.keepChromeAwake();
+                    return true;
+                });
     }
 
     @Override
@@ -250,7 +280,7 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
         PopupMenu menu = new PopupMenu(context, anchor);
         menu.getMenu().add(R.string.reader_jump_to_page)
                 .setEnabled(session.document() != null && !session.document().isUnavailable()).setOnMenuItemClickListener(item -> {
-            showJumpDialog();
+            onVisualPageJump(session.reader.canvas.page());
             return true;
         });
         if (!session.reader.isIssueInfoVisible()) {
@@ -354,7 +384,7 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
     @Override
     public void onUnavailableRetry(String key) {
         if (session.comicOpening) return;
-        session.openComic(Uri.parse(key), false, ReaderSession.OpenPosition.BEGINNING, session.reader.canvas.readingMode());
+        session.openSeriesIssue(Uri.parse(key), ReaderSession.OpenPosition.BEGINNING);
     }
 
     private void navigateVolume(int direction) {
@@ -445,7 +475,7 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
             } else {
                 session.continuous.cancelContinuousPrefetch();
                 ++session.openGeneration;
-                session.activateUnavailable(adjacent, session.reader.canvas.readingMode());
+                session.activateUnavailable(adjacent);
             }
             return true;
         }
@@ -453,31 +483,19 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
             session.continuous.requestContinuousAdjacent(direction, false);
             return true;
         }
-        session.saves.saveNow();
-        String readingMode = session.reader.canvas.readingMode();
         ReaderSession.OpenPosition position = direction > 0 ? ReaderSession.OpenPosition.BEGINNING : ReaderSession.OpenPosition.END;
-        session.openComic(Uri.parse(adjacent.uri), false, position, readingMode);
+        session.openSeriesIssue(Uri.parse(adjacent.uri), position);
         return true;
     }
 
-    @Override public void onVisualPageJump() {
+    @Override public void onVisualPageJump(int initialPage) {
         ComicDocument selected = session.document();
         PagePreviewLoader previews = session.pagePreviewLoader;
         if (!canJump(selected, previews)) return;
-        session.dismissPageNavigation();
-        session.reader.dismissPagePreview();
-        VisualPageJumpDialog dialog = new VisualPageJumpDialog(session.reader.getContext(),
-                session.reader.canvas.page(), selected.count(), session.reader.isRightToLeft(),
-                previews, () -> canJump(selected, previews),
+        session.reader.showPageNavigation(initialPage, selected.count(), previews,
                 page -> {
                     if (canJump(selected, previews)) onSeek(page);
-                },
-                page -> showJumpDialog(selected, previews, page),
-                dismissed -> {
-                    if (session.visualPageJump == dismissed) session.visualPageJump = null;
-                });
-        session.visualPageJump = dialog;
-        dialog.show();
+                }, page -> showJumpDialog(selected, previews, page));
     }
 
     private boolean canJump(ComicDocument document, PagePreviewLoader previews) {
@@ -485,10 +503,6 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
                 && !document.isUnavailable() && document.count() > 0
                 && session.document() == document && previews != null
                 && session.pagePreviewLoader == previews;
-    }
-
-    private void showJumpDialog() {
-        showJumpDialog(session.document(), session.pagePreviewLoader, session.reader.canvas.page());
     }
 
     private void showJumpDialog(ComicDocument selected, PagePreviewLoader previews, int initialPage) {
@@ -516,9 +530,6 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
         if (session.document() == null || session.progress() == null) return;
         session.progress().favorite = session.database.toggleFavorite(session.document().key());
         session.reader.updateFavorite(session.progress().favorite);
-        Toast.makeText(context, context.getString(
-                session.progress().favorite ? R.string.title_added_favorite : R.string.title_removed_favorite,
-                session.progress().title), Toast.LENGTH_SHORT).show();
     }
 
     private ReaderOptionsDialog optionsDialog() {
@@ -532,8 +543,8 @@ public final class ReaderController implements ReaderScreen.Listener, ComicCanva
                 session.preferences.setDefaultReadingDirection(options.defaultDirection());
                 session.setBufferingLevel(options.bufferingLevel());
                 if (session.readerActive && session.progress() != null && session.document() != null) {
-                    if (!session.progress().readingModeOverride) {
-                        changeReadingLayout(options.defaultLayout(), false);
+                    if (!session.progress().readingModeOverride && session.progress().seriesLayout.isEmpty()) {
+                        session.applyLayout();
                     }
                     if (!session.progress().readingDirectionOverride) {
                         applyReadingDirection();

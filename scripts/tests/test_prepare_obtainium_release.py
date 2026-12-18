@@ -28,7 +28,7 @@ name=Path(sys.argv[0]).name
 args=sys.argv[1:]
 fixture=Path(os.environ['RELEASE_TEST_FIXTURE'])
 with (fixture/'events.jsonl').open('a') as f:
- f.write(json.dumps({'tool':name,'args':args,'signing_env':any(os.environ.get(k) for k in ['COMICVIEWER_STORE_PASSWORD','COMICVIEWER_KEY_PASSWORD'])})+'\n')
+ f.write(json.dumps({'tool':name,'args':args,'signing_env':any(os.environ.get(k) for k in ['COMICVIEWER_STORE_PASSWORD','COMICVIEWER_KEY_PASSWORD','COMICVIEWER_CLASSICAL_PASSWORD','COMICVIEWER_PQC_PASSWORD'])})+'\n')
 if os.environ.get('FAKE_FAIL_GATE')==name:sys.exit(9)
 if os.environ.get('FAKE_INTERRUPT_GATE')==name:sys.exit(130)
 if name=='java':
@@ -69,7 +69,7 @@ if name=='gradlew':
  pending=fixture/'publish-during-build.json'
  if pending.exists():
   (fixture/'releases.json').write_bytes(pending.read_bytes());pending.unlink()
- if os.environ.get('FAKE_ADVANCE_HEAD'):subprocess.run(['git','commit','--allow-empty','-m','Concurrent change'],check=True,stdout=subprocess.DEVNULL)
+ if os.environ.get('FAKE_ADVANCE_HEAD'):subprocess.run(['git','-c','user.name=Release Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','commit','--allow-empty','-m','Concurrent change'],check=True,stdout=subprocess.DEVNULL)
  sys.exit(0)
 if name=='aapt2':
  data=json.loads(Path(args[-1]).read_text())
@@ -341,6 +341,44 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(manifest['publishable']);self.assertIsNone(manifest['certificate_sha256'])
         self.assertFalse(self.bundle().exists());self.assertFalse(any(e['tool']=='gh' for e in self.events()))
         self.assertTrue(any(self.bundle(True).glob('*development-unsigned.apk')))
+
+    def test_candidate_precedes_tag_and_promotes_without_credentials_or_resigning(self):
+        self.git('tag','-d','v1.3.1')
+        trial=self.root/'dist/candidate-v1.3.1'
+        self.invoke('--candidate','--check')
+        self.assertFalse(trial.exists())
+        self.assertNotIn('gh release create', self.invoke('--candidate').stdout)
+        manifest=json.loads((trial/'release.json').read_text())
+        self.assertFalse(manifest['publishable'])
+        self.assertIsNone(manifest['tag'])
+        for key in release.PASSWORD_ENV:self.env.pop(key,None)
+        self.invoke('--candidate')
+        self.invoke(ok=False)  # Public preparation still requires the tag.
+        self.git('commit','--allow-empty','-m','Same tree, new commit')
+        self.git('tag','v1.3.1')
+        self.git('push','--force','origin','main','refs/tags/v1.3.1')
+        self.invoke()
+        self.assertEqual(next(trial.glob('*.apk')).read_bytes(),next(self.bundle().glob('*.apk')).read_bytes())
+        self.assertEqual(sum(event['tool']=='password-input' for event in self.events()),1)
+
+    def test_candidate_refuses_different_tree_or_tampered_bytes(self):
+        self.invoke('--candidate')
+        apk=next((self.root/'dist/candidate-v1.3.1').glob('*.apk'))
+        original=apk.read_bytes()
+        apk.write_bytes(original+b'changed')
+        self.assertIn('modified',self.invoke(ok=False).stderr)
+        apk.write_bytes(original)
+        (self.root/'README.md').write_text('Changed source')
+        self.retag()
+        self.assertIn('different source',self.invoke(ok=False).stderr)
+        self.assertFalse(self.bundle().exists())
+
+    def test_rebuild_uses_published_original_without_requiring_secrets(self):
+        self.published('1.3.1',6,2)
+        for key in release.PASSWORD_ENV:self.env.pop(key,None)
+        self.invoke()
+        self.assertFalse(any(event['tool']=='password-input' for event in self.events()))
+        self.assertEqual(next(self.bundle().glob('*.apk')).read_bytes(),(self.fixture/'asset-2.json').read_bytes())
 
     def test_identical_rerun_preserves_bundle(self):
         self.invoke();before={p.name:p.read_bytes() for p in self.bundle().iterdir()}

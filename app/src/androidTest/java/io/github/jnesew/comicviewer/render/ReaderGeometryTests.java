@@ -137,13 +137,7 @@ public final class ReaderGeometryTests {
             wheel(f.view, -1f);
             check(f.view.page() == 19_999 && f.view.pageRatio() > before,
                     "Small scroll was lost near the end of a large collection");
-            long now = SystemClock.uptimeMillis();
-            for (int i = 0; i < 3; i++) {
-                MotionEvent event = MotionEvent.obtain(now, now + i * 30,
-                        new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}[i],
-                        400, new int[]{500, 200, 100}[i], 0);
-                try { f.view.onTouchEvent(event); } finally { event.recycle(); }
-            }
+            flingUp(f.view);
         });
         try {
             SystemClock.sleep(60);
@@ -164,13 +158,7 @@ public final class ReaderGeometryTests {
                 progress.uri = "test:geometry"; progress.readingMode = ComicCanvasView.CONTINUOUS;
                 f.view.setDocument(f.renderer, pages, progress);
                 f.view.showPage(2, .5f);
-                long now = SystemClock.uptimeMillis();
-                for (int i = 0; i < 3; i++) {
-                    MotionEvent event = MotionEvent.obtain(now, now + i * 30,
-                            new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}[i],
-                            400, new int[]{500, 200, 100}[i], 0);
-                    try { f.view.onTouchEvent(event); } finally { event.recycle(); }
-                }
+                flingUp(f.view);
                 check(f.view.isMotionRunning(), "Fixture did not start continuous motion");
                 int page = f.view.page(); float ratio = f.view.pageRatio();
                 pages.set(0, new PageInfo("page-0", 1000, 4000));
@@ -181,6 +169,16 @@ public final class ReaderGeometryTests {
                 near(ratio, f.view.pageRatio(), .00001f, "Index refresh moved the reading anchor");
             }
         });
+    }
+
+    private static void flingUp(ComicCanvasView view) {
+        long now = SystemClock.uptimeMillis();
+        for (int i = 0; i < 3; i++) {
+            MotionEvent event = MotionEvent.obtain(now, now + i * 30,
+                    new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}[i],
+                    400, new int[]{500, 200, 100}[i], 0);
+            try { view.onTouchEvent(event); } finally { event.recycle(); }
+        }
     }
 
     static void wheel(ComicCanvasView view, float value) {

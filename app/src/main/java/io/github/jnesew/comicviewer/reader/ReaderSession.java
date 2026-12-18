@@ -23,7 +23,6 @@ import io.github.jnesew.comicviewer.render.TileRenderer;
 import io.github.jnesew.comicviewer.render.RenderCoordinator;
 import io.github.jnesew.comicviewer.library.LibraryImportCoordinator;
 import io.github.jnesew.comicviewer.ui.ReaderScreen;
-import io.github.jnesew.comicviewer.ui.dialog.VisualPageJumpDialog;
 import io.github.jnesew.comicviewer.util.Ui;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -62,7 +61,6 @@ public final class ReaderSession implements AutoCloseable {
     private final PendingRequests opening = new PendingRequests();
     volatile DocumentResources active;
     PagePreviewLoader pagePreviewLoader;
-    VisualPageJumpDialog visualPageJump;
     android.app.AlertDialog numericPageJump;
     volatile boolean readerActive;
     volatile boolean comicOpening;
@@ -142,11 +140,7 @@ public final class ReaderSession implements AutoCloseable {
     }
     public void pauseSpeculative() {
         renderCoordinator.setForeground(false);
-        cancelSpeculative();
-        if (renderer() != null) renderer().suspend();
-        for (DocumentResources resource : continuous.continuousResources.values()) {
-            if (resource.renderer != null) resource.renderer.suspend();
-        }
+        forEachRenderer(TileRenderer::suspend);
     }
     public void trimBackgroundMemory() {
         dismissVisualPageJump();
@@ -159,40 +153,55 @@ public final class ReaderSession implements AutoCloseable {
         if (readerActive && reader != null) reader.canvas.postInvalidateOnAnimation();
     }
     private void cancelSpeculative() {
-        if (active != null && active.renderer != null) active.renderer.cancelPrefetch();
-        for (DocumentResources resource : continuous.continuousResources.values()) {
-            if (resource.renderer != null) resource.renderer.cancelPrefetch();
-        }
+        forEachRenderer(TileRenderer::cancelPrefetch);
     }
     public void trimReaderMemory() {
-        if (continuous.continuousResources.isEmpty()) {
-            if (renderer() != null) renderer().trimMemory();
-            return;
-        }
+        forEachRenderer(TileRenderer::trimMemory);
+    }
+
+    private void forEachRenderer(java.util.function.Consumer<TileRenderer> action) {
+        TileRenderer current = renderer();
+        if (current != null) action.accept(current);
         for (DocumentResources resource : continuous.continuousResources.values()) {
-            resource.renderer.trimMemory();
+            if (resource.renderer != null && resource.renderer != current) action.accept(resource.renderer);
         }
     }
 
-    void activateUnavailable(ReadingProgress item, String mode) {
-        item.readingMode = mode;
+    void applyLayout() {
+        applyLayout(OpenPosition.REMEMBERED);
+    }
+
+    void applyLayout(OpenPosition entry) {
+        ReadingProgress issue = progress();
+        if (issue == null || document().isUnavailable()) return;
+        String mode = ReaderDefaults.layout(issue, preferences.defaultReadingLayout());
+        issue.readingMode = mode;
+        if (reader.canvas.readingMode().equals(mode)) return;
+        if (reader.canvas.isContinuous()) {
+            continuous.leaveContinuousSession(mode, entry);
+        } else {
+            reader.canvas.setReadingMode(mode);
+            if (ComicCanvasView.CONTINUOUS.equals(mode)) continuous.beginContinuousSession();
+        }
+        reader.updateMode(reader.canvas.readingMode());
+        saves.scheduleSave();
+    }
+
+    void activateUnavailable(ReadingProgress item) {
+        item.readingMode = ReaderDefaults.layout(item, preferences.defaultReadingLayout());
         activateArchive(new io.github.jnesew.comicviewer.document.UnavailableComicDocument(item),
                 item, OpenPosition.BEGINNING);
     }
 
     public void openComic(Uri uri, boolean manualImport) {
-        openComic(uri, manualImport, OpenPosition.REMEMBERED);
+        openComic(uri, manualImport, OpenPosition.REMEMBERED, false);
     }
 
-    public void openComic(Uri uri, boolean manualImport, OpenPosition openPosition) {
-        openComic(uri, manualImport, openPosition, null);
+    void openSeriesIssue(Uri uri, OpenPosition position) {
+        openComic(uri, false, position, true);
     }
 
-    public void openComic(
-            Uri uri,
-            boolean manualImport,
-            OpenPosition openPosition,
-            String readingModeOverride) {
+    private void openComic(Uri uri, boolean manualImport, OpenPosition openPosition, boolean seriesNavigation) {
         if (uri == null || destroyed) return;
         saves.saveNow();
         continuous.cancelContinuousPrefetch();
@@ -234,10 +243,7 @@ public final class ReaderSession implements AutoCloseable {
                 ReadingProgress activated = publishOpenedComic(opened, document, manualImport,
                         sample, full, verifyPreviousContent, generation, request);
                 if (activated == null) return;
-                activated.readingMode = readingModeOverride != null
-                        ? ReaderDefaults.normalizeLayout(readingModeOverride)
-                        : ReaderDefaults.layout(activated.readingMode,
-                                activated.readingModeOverride, preferences.defaultReadingLayout());
+                activated.readingMode = ReaderDefaults.layout(activated, preferences.defaultReadingLayout());
                 if (mainHandler.post(() -> {
                     if (!opening.complete("active", request) || destroyed ||
                             generation != openGeneration || host.isFinishing()) {
@@ -255,8 +261,8 @@ public final class ReaderSession implements AutoCloseable {
                     comicOpening = false;
                     host.onLoadingFinished();
                     ReadingProgress failed = database.get(uri.toString());
-                    if (readingModeOverride != null && failed.seriesId > 0L) {
-                        activateUnavailable(failed, readingModeOverride);
+                    if (seriesNavigation && failed.seriesId > 0L) {
+                        activateUnavailable(failed);
                         return;
                     }
                     host.onError(context.getString(R.string.error_open_comic), safeMessage(error));
@@ -309,6 +315,13 @@ public final class ReaderSession implements AutoCloseable {
         return activated;
     }
 
+    void applyOpeningZoom(ReadingProgress saved) {
+        OpeningZoomPolicy.OpeningZoom zoom = OpeningZoomPolicy.resolve(
+                saved, preferences.rememberZoom(), preferences.defaultZoomMode());
+        progress().zoomMode = zoom.mode();
+        progress().zoom = zoom.zoom();
+    }
+
     void activateArchive(
             ComicDocument opened, ReadingProgress saved, OpenPosition openPosition) {
         saves.saveNow();
@@ -333,14 +346,7 @@ public final class ReaderSession implements AutoCloseable {
                     ? 1f : 0f;
         }
         progress().page = clamp(progress().page, 0, opened.count() - 1);
-        OpeningZoomPolicy.OpeningZoom openingZoom = OpeningZoomPolicy.resolve(
-                preferences.rememberZoom(),
-                !progress().isNew(),
-                progress().zoomMode,
-                progress().zoom,
-                preferences.defaultZoomMode());
-        progress().zoomMode = openingZoom.mode();
-        progress().zoom = openingZoom.zoom();
+        applyOpeningZoom(progress());
 
         active.renderer = new TileRenderer(
                 context,
@@ -353,22 +359,7 @@ public final class ReaderSession implements AutoCloseable {
             continuous.continuousResources.put(opened.key(),
                     active);
         }
-        pagePreviewLoader = new PagePreviewLoader(
-                opened,
-                context.getCacheDir(),
-                Ui.dp(context, 112),
-                Ui.dp(context, 144),
-                new PagePreviewLoader.Callback() {
-                    @Override
-                    public void onPreviewReady(int page, android.graphics.Bitmap bitmap) {
-                        reader.showPagePreview(page, bitmap);
-                    }
-
-                    @Override
-                    public void onPreviewUnavailable(int page) {
-                        reader.showPagePreviewUnavailable(page);
-                    }
-                });
+        pagePreviewLoader = createPagePreview(opened);
         reader.canvas.setTapZones(preferences.tapZones());
         reader.setRightToLeft(ReadingDirection.isRightToLeft(
                 ReaderDefaults.direction(progress().readingDirection,
@@ -400,30 +391,17 @@ public final class ReaderSession implements AutoCloseable {
 
     void replacePagePreview(ComicDocument document) {
         dismissPageNavigation();
-        reader.dismissPagePreview();
         if (pagePreviewLoader != null) pagePreviewLoader.close();
-        pagePreviewLoader = new PagePreviewLoader(
-                document,
-                context.getCacheDir(),
-                Ui.dp(context, 112),
-                Ui.dp(context, 144),
-                new PagePreviewLoader.Callback() {
-                    @Override
-                    public void onPreviewReady(int page, android.graphics.Bitmap bitmap) {
-                        reader.showPagePreview(page, bitmap);
-                    }
+        pagePreviewLoader = createPagePreview(document);
+    }
 
-                    @Override
-                    public void onPreviewUnavailable(int page) {
-                        reader.showPagePreviewUnavailable(page);
-                    }
-                });
+    private PagePreviewLoader createPagePreview(ComicDocument document) {
+        return new PagePreviewLoader(document, context.getCacheDir(),
+                Math.min(224, Ui.dp(context, 112)), Math.min(288, Ui.dp(context, 144)));
     }
 
     private void dismissVisualPageJump() {
-        VisualPageJumpDialog previous = visualPageJump;
-        visualPageJump = null;
-        if (previous != null) previous.dismiss();
+        if (reader != null) reader.dismissPageNavigation();
     }
 
     void dismissPageNavigation() {
@@ -436,7 +414,6 @@ public final class ReaderSession implements AutoCloseable {
     void closeCurrentArchive() {
         dismissPageNavigation();
         continuous.cancelContinuousPrefetch();
-        reader.dismissPagePreview();
         reader.canvas.clearDocument();
         if (pagePreviewLoader != null) {
             pagePreviewLoader.close();
@@ -461,7 +438,9 @@ public final class ReaderSession implements AutoCloseable {
         if (progress() != null && uri.equals(progress().uri)) {
             active.progress = updated;
             reader.setTitle(updated.title);
-            if (reader.canvas.isContinuous()) {
+            if (!reader.canvas.readingMode().equals(ReaderDefaults.layout(updated, preferences.defaultReadingLayout()))) {
+                applyLayout();
+            } else if (reader.canvas.isContinuous()) {
                 continuous.cancelContinuousPrefetch();
                 continuous.continuousErrors.clear();
                 for (Map.Entry<String, DocumentResources> entry :

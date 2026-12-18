@@ -24,173 +24,214 @@ public final class DatabaseTestRunner extends Instrumentation {
     private LibraryDatabase db;
     private int current;
     private int failed;
-    private static final int TOTAL = 118;
+    private record Case(String name, TestCase test, boolean database) { }
+    private final List<Case> tests = new java.util.ArrayList<>();
 
     @Override public void onCreate(Bundle arguments) { super.onCreate(arguments); start(); }
 
     @Override public void onStart() {
-        run("readingStateBackupJsonRoundTripAndValidation",
-                io.github.jnesew.comicviewer.data.backup.ReadingStateBackupJsonTests::roundTripAndMalformedInputs);
-        run("readingStateBackupJsonByteLimit",
-                io.github.jnesew.comicviewer.data.backup.ReadingStateBackupJsonTests::byteLimit);
-        run("readingStateBackupExportAndMerge", () -> ReadingStateBackupStoreTests.exportAndMerge(db));
-        run("readingStateBackupAmbiguityAndRollback", () -> ReadingStateBackupStoreTests.ambiguityAndRollback(db));
-        run("readingStateBackupFreshGrantedDocumentBytes",
-                () -> ReadingStateBackupStoreTests.freshBytesFromGrantedDocument(this, db));
-        run("readingStateBackupRejectsNewUnverifiedCandidate",
-                () -> ReadingStateBackupStoreTests.rejectsNewUnverifiedCandidate(db));
-        run("readingStateBackupProtectsExportAliases",
-                () -> ReadingStateBackupStoreTests.protectsExportAliases(this, db));
-        run("readingStateBackupImportWithoutOpening",
-                () -> ReadingStateBackupStoreTests.importWithoutOpeningAllowsPositionRestore(this, db));
-        run("imageFolderManagementRescansAndRejectsStaleResults", () -> ImageFolderManagementTests.refresh(this, db));
-        run("readerDetailsFollowActiveIssue", () -> io.github.jnesew.comicviewer.reader.ReaderDetailsTests.activeIssue(this, db));
-        run("cancelledAdjacentLoadRollsBackMetadata",
-                () -> io.github.jnesew.comicviewer.reader.AdjacentPublicationTests.cancelledLoad(db));
-        run("publicationMetadataRoundTrip", () -> PublicationMetadataTests.roundTrip(db));
-        run("publicationMetadataFollowsReconciledSource", () -> PublicationMetadataTests.reconciliation(db));
-        run("schemaTwelveAddsPublicationCacheWithoutDataLoss", () -> PublicationMetadataTests.upgradeTwelve(this));
-        run("seriesOverviewDescriptionMatchesContinue", () -> io.github.jnesew.comicviewer.ui.SeriesDetailsTests.overviewAndContinue(this, db));
-        run("seriesOverviewScrollAndRestore", () -> io.github.jnesew.comicviewer.ui.SeriesDetailsTests.scrollingAndRestoration(this, db));
-        run("seriesOverviewHandlesMissingMetadataAndFilters", () -> io.github.jnesew.comicviewer.ui.SeriesDetailsTests.missingMetadataAndEmptyFilter(this, db));
-        run("volumeViewportScrolling", () -> ReaderGeometryTests.viewportKeyScrolling(this));
-        run("imageFolderDocumentsAndSavedIdentity", () -> ImageFolderTests.run(this, db));
-        run("localizedActualSizeLabels", () -> ReaderGeometryTests.actualSizeLabels(this));
-        run("rasterCoverFormatsAndTopCrop", () -> CoverStoreTests.rasterCovers(this));
-        run("coverRollbackPreservesBytes", () -> new LibraryFeatureTests(this, db).coverRollbackPreservesBytes());
-        run("coverBackfillDoesNotUndoForget", () -> new LibraryFeatureTests(this, db).coverBackfillDoesNotUndoForget());
-        run("gifLibraryImportRetainsCover", () -> CoverStoreTests.gifImport(this, db));
-        run("oversizedCoverRejectedAndCleanedUp", () -> CoverStoreTests.oversizedCover(this));
-        run("zoomButtonsStartAtFitPageScale", () -> ReaderGeometryTests.zoomFromFitPage(this));
-        run("actualSizeSurvivesRelayout", () -> ReaderGeometryTests.actualSizeRestoresConsistently(this));
-        run("continuousZoomPreservesFocus", () -> ReaderGeometryTests.continuousZoomKeepsFocus(this));
-        run("mixedRasterFormatsKeepEdgesAndBottomVisible", () -> FormatRenderingTests.mixedRasterPages(this));
-        run("longStripsRecoverAfterBackgroundTrim", () -> FormatRenderingTests.longStripsRecoverAfterBackgroundTrim(this));
-        run("retiringPrefetchKeepsItsReservation", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.retiringPrefetchKeepsItsReservation(this));
-        run("memoryFailureChoosesCheaperPixels", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.memoryFailureChoosesCheaperPixels(this));
-        run("correctedGeometryRecoversAfterOom", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.correctedGeometryCanRecoverAfterOom(this));
-        run("coarseOomRetriesVisibleLevel", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.coarseOomRetriesTheVisibleLevel(this));
-        run("coarseCoveragePrecedesBlockedDetail", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.coarseCoveragePrecedesBlockedDetail(this));
-        run("extractedPagesSurviveDecoderEviction", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.extractedPagesSurviveDecoderEviction(this));
-        run("visibleAndBackingPixelsShareSessionCeiling", io.github.jnesew.comicviewer.render.RenderingRecoveryTests::visibleAndBackingPixelsShareTheSessionCeiling);
-        run("latestVisibleDemandDropsObsoleteQueue", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.latestVisibleDemand(this));
-        run("trimAndCloseDoNotBlockOrRepublish", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.trimAndCloseDoNotWaitForDecode(this));
-        run("retiringDecodersKeepSessionConcurrencyBounded", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.retiredWorkKeepsSessionConcurrencyBounded(this));
-        run("visibleFailuresRecoverWithoutPollingDraws", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.visibleFailuresRetryWithoutPollingDraws(this));
-        run("visibleOomPreservesHealthyDemand", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.visibleOomKeepsHealthyDemand(this));
-        run("speculativeOomPreservesVisibleDemand", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.speculativeOomKeepsVisibleDemand(this));
-        run("queuedWorkDropsObsoleteDemand", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.queuedWorkDropsObsoleteDemand(this));
-        run("pressureDiscardRefillsUnchangedPlan", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.pressureDiscardCanRefillSamePlan(this));
-        run("rasterPreviewFromOnePageRead", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.rasterPreviewFromOnePageRead(this));
-        run("previewTrimDisposesInflightOutput", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.previewTrimRejectsInFlightOutput(this));
-        run("indexContinuesPastUnreadablePage", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.indexContinuesPastBadPage(this));
-        run("indexRefreshPreservesContinuousMotion", () -> ReaderGeometryTests.indexingPreservesContinuousMotion(this));
-        run("coalescedCoverReachesReboundView", () -> io.github.jnesew.comicviewer.ui.CoverRecoveryTests.coalescedDecodeReachesCurrentView(this));
-        run("prefetchPlanTracksCropAndDimensions", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.planReuseTracksClipAndDimensions(this));
-        run("renderedLevelsReuseResidentPixels", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.renderedLevelsReuseResidentCoverage(this));
-        run("fallbackDecodesAlreadyExtractedFile", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.fallbackUsesExtractedFile(this));
-        run("prefetchPreservesVisibleDecoderWorkingSet", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.speculativePagesPreserveVisibleDecoders(this));
-        run("obsoleteCoverQueueIsCancelled", () -> io.github.jnesew.comicviewer.ui.CoverRecoveryTests.obsoleteQueuedCoversDoNotDecode(this));
-        run("backgroundCoversDisposeAndResume", () -> io.github.jnesew.comicviewer.ui.CoverRecoveryTests.backgroundTrimDisposesAndResumes(this));
-        run("maximumHeightPdfPreviewAndBottom", () -> FormatRenderingTests.tallPdfPreview(this));
-        run("platformXmlRejectsDtdAndExternalEntities", FormatRenderingTests::platformXmlSecurity);
-        run("largeContinuousCollectionScrollsPrecisely", () -> ReaderGeometryTests.longCollectionScrollsPrecisely(this));
-        run("latePageDimensionsDoNotStretchCachedTiles", () -> FormatRenderingTests.dimensionsArrivingAfterFirstDraw(this));
-        run("actualImageBoundsOverrideProvisionalMetadata", () -> FormatRenderingTests.actualImageBoundsAreValidated(this));
-        run("unicodeMetadataAndReadingState", this::metadata);
-        run("indexReplacementRollsBack", this::indexRollback);
-        run("canonicalRelinkMovesDependentRows", this::relink);
-        run("exactDuplicateMergePreservesUserChoices", this::merge);
-        run("lostAccessIsNotConfirmedMissing", this::missing);
-        run("forgetRollsBackAndNeverDeletesSourceFile", this::forget);
-        run("readerOverridesSurviveProgressSaves", this::readerDefaults);
-        run("explicitReadAndNewSeriesIssues", this::readStatus);
-        run("verifiedReconnectionPreservesState", this::verifiedReconnection);
-        run("staleOrUnverifiedHashNeverRelinks", this::unverifiedReconnection);
-        run("speculativeCacheEnforcesSharedCeilingAndPromotion", this::speculativeCache);
-        run("deviceBufferingDefaultPreservesExplicitChoices", this::bufferingPreferences);
-        run("wideScanHalfClipsTilesAndPreservesPage",
-                () -> RasterRenderingTests.splitSpreadClipsSourceTilesAndKeepsPageIdentity(this));
-        run("rasterBackwardTurnRetainsDisplacedTiles",
-                () -> RasterRenderingTests.backwardTurn(this));
-        run("rasterSamplingTransitionsKeepCachedCoverage",
-                () -> RasterRenderingTests.samplingTransitions(this));
-        run("coverageMetricsSeparateCachedFallbackFromDarkPlaceholders",
-                () -> RasterRenderingTests.fallbackCoverageMetrics(this));
-        run("stationaryPrefetchRefillsWithinSharedBudget",
-                () -> RasterRenderingTests.stationaryRefill(this));
-        run("nearFrameReplacesFartherPixelsWithinSharedReservations",
-                io.github.jnesew.comicviewer.render.PriorityBufferingTests::replacementAndReservations);
-        run("cancelledOwnersAndBackgroundCannotPublishReservedPixels",
-                io.github.jnesew.comicviewer.render.PriorityBufferingTests::stalePublicationAndPressure);
-        run("runningPrefetchSatisfiesVisibleRequestAfterNavigation",
-                () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.runningPrefetchBecomesVisible(this));
-        run("prefetchRecoversAfterAdmissionOutOfMemory",
-                () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.prefetchRecoversAfterAdmissionOutOfMemory(this));
-        run("manualZoomPrefetchMatchesTheNextFrameCrop",
-                () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.manualZoomPreparesTheNextVisibleCrop(this));
-        run("replacedPrefetchRetriesOnlyForNearerUseOrNewGeneration",
-                () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.replacedPrefetchWaitsForNearerUseOrNewGeneration(this));
-        run("upgradeVersionOneToEleven", this::upgrade);
-        run("folderCollectionMigratesOnce", () -> new LibraryFeatureTests(this, db).preferencesMigration());
-        run("seriesFavoritesAreIndependent", () -> new LibraryFeatureTests(this, db).seriesFavorites());
-        run("upgradeVersionTenPreservesLibrary", () -> new LibraryFeatureTests(this, db).upgradeTen());
-        run("availabilityAcrossIndependentScanTimestamps", () -> new LibraryFeatureTests(this, db).sourceAvailability());
-        run("sharedCopiesPreserveStateAFirst", () -> new LibraryFeatureTests(this, db).sharedCopies(false));
-        run("sharedCopiesPreserveStateBFirst", () -> new LibraryFeatureTests(this, db).sharedCopies(true));
-        run("accessLossAndReaderBusyRemoval", () -> new LibraryFeatureTests(this, db).failuresAndBusyRemoval());
-        run("differentBytesAndIncompleteTraversalStaySeparate", () -> new LibraryFeatureTests(this, db).conservativeAndPartial());
-        run("partialCursorExtrasDoNotConfirmMissingComics", () -> new LibraryFeatureTests(this, db).incompleteCursorExtras());
-        run("failedReplacementsPreserveSavedState", () -> new LibraryFeatureTests(this, db).failedReplacementsPreserveSavedState());
-        run("scannedSeriesChoiceSurvivesMerge", () -> new LibraryFeatureTests(this, db).duplicateSeriesChoice(false));
-        run("standaloneChoiceSurvivesMerge", () -> new LibraryFeatureTests(this, db).duplicateSeriesChoice(true));
-        run("manualOpenDropsObsoleteFingerprint", () -> new LibraryFeatureTests(this, db).singleImportReplacesFingerprint());
-        run("manualOpenDetectsSamePrefixReplacement", () -> new LibraryFeatureTests(this, db).singleImportDetectsChangedTail());
-        run("canonicalReplacementDetachesOldCopies",
-                () -> new LibraryFeatureTests(this, db).replacementDetachesOldCopies());
-        run("scannerPreservesReadingStateWhenReplacementMatchesManual",
-                () -> new LibraryFeatureTests(this, db).replacedScannedComicDoesNotMerge());
-        run("duplicateVerificationExpiresOnUnverifiedReimport",
-                () -> new LibraryFeatureTests(this, db).unverifiedReimportInvalidatesProof());
-        run("unrelatedScanPreservesManualFingerprint", () -> new LibraryFeatureTests(this, db).unrelatedScanPreservesManualFingerprint());
-        run("manualOpenReindexesWhenFullReadFails", () -> new LibraryFeatureTests(this, db).unverifiedManualReimportReindexes(false));
-        run("manualImportReindexesOverHashBudget", () -> new LibraryFeatureTests(this, db).unverifiedManualReimportReindexes(true));
-        run("cancelledOpenCanRetrySameUri", () -> new LibraryFeatureTests(this, db).cancelledOpenCanRetrySameUri());
-        run("overlappingFoldersAndCancelledScan", () -> new LibraryFeatureTests(this, db).overlapAndCancellation());
-        run("independentManualCopySurvivesFolderRemoval", () -> new LibraryFeatureTests(this, db).independentManualCopy());
-        run("removeSourceDuringActiveProviderTraversal", () -> new LibraryFeatureTests(this, db).removeDuringTraversal());
-        run("restartDuringScanAndCoalesceRepeatedRequests", () -> new LibraryFeatureTests(this, db).restartDuringTraversal());
-        run("appearancePreservesReaderBackgroundAndContrast", () -> AppearanceTests.preferencesAndPalettes(this));
-        run("seriesSearchAndFilterSurviveRecreation", () -> LibraryNavigationTests.recreation(this, db));
-        run("incompleteScanWarningSurvivesSiblingCompletion",
-                () -> new LibraryFeatureTests(this, db).incompleteScanNotices());
-        run("mainLibraryOnlyShowsIncompleteScanNotices", () -> LibraryNavigationTests.scanNotices(this, db));
-        run("compactSeriesCoverAlignmentAfterScrolling", () -> LibraryNavigationTests.seriesCoversStayAligned(this, db));
-        run("mixedPdfAndComicCoverAlignmentAfterScrolling", () -> LibraryNavigationTests.mixedTitleCoversStayAligned(this, db));
-        run("hybridCardStatusAndIssueBadgesSurviveRecycling",
-                () -> io.github.jnesew.comicviewer.ui.LibraryCardTests.hybridStatusAndBadges(this));
-        run("rescanReaddsForgottenComics", () -> new LibraryFeatureTests(this, db).rescanReaddsForgottenComics());
+        registerTests();
+        for (Case item : tests) execute(item);
         Bundle result = new Bundle();
-        result.putString("stream", "\n" + (TOTAL - failed) + "/" + TOTAL + " database tests passed\n");
+        result.putString("stream", "\n" + (tests.size() - failed) + "/" + tests.size() +
+                " instrumentation tests passed\n");
         finish(Activity.RESULT_OK, result);
+    }
+
+    private void registerTests() {
+        test("readingStateBackupJsonRoundTripAndValidation",
+                io.github.jnesew.comicviewer.data.backup.ReadingStateBackupJsonTests::roundTripAndMalformedInputs);
+        test("readingStateBackupJsonByteLimit",
+                io.github.jnesew.comicviewer.data.backup.ReadingStateBackupJsonTests::byteLimit);
+        databaseTest("readingStateBackupExportAndMerge", () -> ReadingStateBackupStoreTests.exportAndMerge(db));
+        databaseTest("readingStateBackupAmbiguityAndRollback", () -> ReadingStateBackupStoreTests.ambiguityAndRollback(db));
+        databaseTest("readingStateBackupFreshGrantedDocumentBytes",
+                () -> ReadingStateBackupStoreTests.freshBytesFromGrantedDocument(this, db));
+        databaseTest("readingStateBackupRejectsNewUnverifiedCandidate",
+                () -> ReadingStateBackupStoreTests.rejectsNewUnverifiedCandidate(db));
+        databaseTest("readingStateBackupProtectsExportAliases",
+                () -> ReadingStateBackupStoreTests.protectsExportAliases(this, db));
+        databaseTest("readingStateBackupImportWithoutOpening",
+                () -> ReadingStateBackupStoreTests.importWithoutOpeningAllowsPositionRestore(this, db));
+        databaseTest("imageFolderManagementRescansAndRejectsStaleResults", () -> ImageFolderManagementTests.refresh(this, db));
+        databaseTest("readerDetailsFollowActiveIssue", () -> io.github.jnesew.comicviewer.reader.ReaderDetailsTests.activeIssue(this, db));
+        databaseTest("cancelledAdjacentLoadRollsBackMetadata",
+                () -> io.github.jnesew.comicviewer.reader.AdjacentPublicationTests.cancelledLoad(db));
+        databaseTest("publicationMetadataRoundTrip", () -> PublicationMetadataTests.roundTrip(db));
+        databaseTest("publicationMetadataFollowsReconciledSource", () -> PublicationMetadataTests.reconciliation(db));
+        test("schemaTwelveAddsPublicationCacheWithoutDataLoss", () -> PublicationMetadataTests.upgradeTwelve(this));
+        databaseTest("seriesOverviewDescriptionMatchesContinue", () -> io.github.jnesew.comicviewer.ui.SeriesDetailsTests.overviewAndContinue(this, db));
+        databaseTest("seriesOverviewScrollAndRestore", () -> io.github.jnesew.comicviewer.ui.SeriesDetailsTests.scrollingAndRestoration(this, db));
+        databaseTest("seriesOverviewHandlesMissingMetadataAndFilters", () -> io.github.jnesew.comicviewer.ui.SeriesDetailsTests.missingMetadataAndEmptyFilter(this, db));
+        test("volumeViewportScrolling", () -> ReaderGeometryTests.viewportKeyScrolling(this));
+        databaseTest("imageFolderDocumentsAndSavedIdentity", () -> ImageFolderTests.run(this, db));
+        test("localizedActualSizeLabels", () -> ReaderGeometryTests.actualSizeLabels(this));
+        test("rasterCoverFormatsAndTopCrop", () -> CoverStoreTests.rasterCovers(this));
+        databaseTest("coverRollbackPreservesBytes", () -> new LibraryFeatureTests(this, db).coverRollbackPreservesBytes());
+        databaseTest("coverBackfillDoesNotUndoForget", () -> new LibraryFeatureTests(this, db).coverBackfillDoesNotUndoForget());
+        databaseTest("gifLibraryImportRetainsCover", () -> CoverStoreTests.gifImport(this, db));
+        test("oversizedCoverRejectedAndCleanedUp", () -> CoverStoreTests.oversizedCover(this));
+        test("zoomButtonsStartAtFitPageScale", () -> ReaderGeometryTests.zoomFromFitPage(this));
+        test("actualSizeSurvivesRelayout", () -> ReaderGeometryTests.actualSizeRestoresConsistently(this));
+        test("continuousZoomPreservesFocus", () -> ReaderGeometryTests.continuousZoomKeepsFocus(this));
+        test("mixedRasterFormatsKeepEdgesAndBottomVisible", () -> FormatRenderingTests.mixedRasterPages(this));
+        test("fractionalStripFrames", () -> FormatRenderingTests.fractionalStripFrames(this));
+        test("longStripsRecoverAfterBackgroundTrim", () -> FormatRenderingTests.longStripsRecoverAfterBackgroundTrim(this));
+        test("retiringPrefetchKeepsItsReservation", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.retiringPrefetchKeepsItsReservation(this));
+        test("memoryFailureChoosesCheaperPixels", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.memoryFailureChoosesCheaperPixels(this));
+        test("correctedGeometryRecoversAfterOom", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.correctedGeometryCanRecoverAfterOom(this));
+        test("coarseOomRetriesVisibleLevel", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.coarseOomRetriesTheVisibleLevel(this));
+        test("stationaryDetailMakesProgress", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.stationaryDetailMakesProgress(this));
+        test("failedDetailStopsInvalidating", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.failedDetailStopsInvalidating(this));
+        test("consecutivePlansOnly", () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.consecutivePlansOnly(this));
+        test("boundaryHoldResumes", () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.boundaryHoldResumes(this));
+        test("transitionResumesWithCoverage", () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.transitionResumesWithCoverage(this));
+        test("motionDefersOnlyCoveredDetail", () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.motionDefersOnlyCoveredDetail(this));
+        test("jumpRetentionYieldsToPressure", io.github.jnesew.comicviewer.render.PriorityBufferingTests::jumpRetentionYieldsToPressure);
+        test("neighborRetentionHonorsPressure",
+                io.github.jnesew.comicviewer.render.PriorityBufferingTests::neighborRetentionHonorsPressure);
+        test("predictAfterReverseJump",
+                () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.predictAfterReverseJump(this));
+        test("visibleTrimSeparatesOwners", io.github.jnesew.comicviewer.render.PriorityBufferingTests::visibleTrimSeparatesOwners);
+        test("growthRefusalPreservesUsefulTiles", io.github.jnesew.comicviewer.render.PriorityBufferingTests::growthRefusalPreservesUsefulTiles);
+        test("visibleGapsFollowCurrentViewport", () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.visibleGapsFollowCurrentViewport(this));
+        test("fullSessionRespectsRank", io.github.jnesew.comicviewer.render.PriorityBufferingTests::fullSessionRespectsRank);
+        test("preparedFrameSkipsCoarseDecode", () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.preparedFrameSkipsCoarseDecode(this));
+        test("coarseCoveragePrecedesBlockedDetail", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.coarseCoveragePrecedesBlockedDetail(this));
+        test("extractedPagesSurviveDecoderEviction", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.extractedPagesSurviveDecoderEviction(this));
+        test("visibleAndBackingPixelsShareSessionCeiling", io.github.jnesew.comicviewer.render.RenderingRecoveryTests::visibleAndBackingPixelsShareTheSessionCeiling);
+        test("latestVisibleDemandDropsObsoleteQueue", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.latestVisibleDemand(this));
+        test("trimAndCloseDoNotBlockOrRepublish", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.trimAndCloseDoNotWaitForDecode(this));
+        test("retiringDecodersKeepSessionConcurrencyBounded", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.retiredWorkKeepsSessionConcurrencyBounded(this));
+        test("visibleFailuresRecoverWithoutPollingDraws", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.visibleFailuresRetryWithoutPollingDraws(this));
+        test("visibleOomPreservesHealthyDemand", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.visibleOomKeepsHealthyDemand(this));
+        test("speculativeOomPreservesVisibleDemand", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.speculativeOomKeepsVisibleDemand(this));
+        test("queuedWorkDropsObsoleteDemand", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.queuedWorkDropsObsoleteDemand(this));
+        test("pressureDiscardRefillsUnchangedPlan", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.pressureDiscardCanRefillSamePlan(this));
+        test("rasterPreviewFromOnePageRead", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.rasterPreviewFromOnePageRead(this));
+        test("tallStripPreview", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.tallStripPreview(this));
+        test("previewTrimDisposesInflightOutput", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.previewTrimRejectsInFlightOutput(this));
+        test("indexContinuesPastUnreadablePage", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.indexContinuesPastBadPage(this));
+        test("indexRefreshPreservesContinuousMotion", () -> ReaderGeometryTests.indexingPreservesContinuousMotion(this));
+        test("coalescedCoverReachesReboundView", () -> io.github.jnesew.comicviewer.ui.CoverRecoveryTests.coalescedDecodeReachesCurrentView(this));
+        test("prefetchPlanTracksCropAndDimensions", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.planReuseTracksClipAndDimensions(this));
+        test("mixedFramePrefetchMatchesVisibleBudget", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.mixedFramePrefetchMatchesVisibleBudget(this));
+        test("renderedLevelsReuseResidentPixels", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.renderedLevelsReuseResidentCoverage(this));
+        test("fallbackDecodesAlreadyExtractedFile", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.fallbackUsesExtractedFile(this));
+        test("prefetchPreservesVisibleDecoderWorkingSet", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.speculativePagesPreserveVisibleDecoders(this));
+        test("obsoleteCoverQueueIsCancelled", () -> io.github.jnesew.comicviewer.ui.CoverRecoveryTests.obsoleteQueuedCoversDoNotDecode(this));
+        test("backgroundCoversDisposeAndResume", () -> io.github.jnesew.comicviewer.ui.CoverRecoveryTests.backgroundTrimDisposesAndResumes(this));
+        test("maximumHeightPdfPreviewAndBottom", () -> FormatRenderingTests.tallPdfPreview(this));
+        test("platformXmlRejectsDtdAndExternalEntities", FormatRenderingTests::platformXmlSecurity);
+        test("largeContinuousCollectionScrollsPrecisely", () -> ReaderGeometryTests.longCollectionScrollsPrecisely(this));
+        test("latePageDimensionsDoNotStretchCachedTiles", () -> FormatRenderingTests.dimensionsArrivingAfterFirstDraw(this));
+        test("actualImageBoundsOverrideProvisionalMetadata", () -> FormatRenderingTests.actualImageBoundsAreValidated(this));
+        databaseTest("unicodeMetadataAndReadingState", this::metadata);
+        databaseTest("indexReplacementRollsBack", this::indexRollback);
+        databaseTest("canonicalRelinkMovesDependentRows", this::relink);
+        databaseTest("exactDuplicateMergePreservesUserChoices", this::merge);
+        databaseTest("lostAccessIsNotConfirmedMissing", this::missing);
+        databaseTest("forgetRollsBackAndNeverDeletesSourceFile", this::forget);
+        databaseTest("readerOverridesSurviveProgressSaves", this::readerDefaults);
+        databaseTest("explicitReadAndNewSeriesIssues", this::readStatus);
+        databaseTest("verifiedReconnectionPreservesState", this::verifiedReconnection);
+        databaseTest("staleOrUnverifiedHashNeverRelinks", this::unverifiedReconnection);
+        test("speculativeCacheEnforcesSharedCeilingAndPromotion", this::speculativeCache);
+        test("deviceBufferingDefaultPreservesExplicitChoices", this::bufferingPreferences);
+        test("wideScanHalfClipsTilesAndPreservesPage",
+                () -> RasterRenderingTests.splitSpreadClipsSourceTilesAndKeepsPageIdentity(this));
+        test("rasterBackwardTurnRetainsDisplacedTiles",
+                () -> RasterRenderingTests.backwardTurn(this));
+        test("rasterSamplingTransitionsKeepCachedCoverage",
+                () -> RasterRenderingTests.samplingTransitions(this));
+        test("coverageMetricsSeparateCachedFallbackFromDarkPlaceholders",
+                () -> RasterRenderingTests.fallbackCoverageMetrics(this));
+        test("stationaryPrefetchRefillsWithinSharedBudget",
+                () -> RasterRenderingTests.stationaryRefill(this));
+        test("nearFrameReplacesFartherPixelsWithinSharedReservations",
+                io.github.jnesew.comicviewer.render.PriorityBufferingTests::replacementAndReservations);
+        test("cancelledOwnersAndBackgroundCannotPublishReservedPixels",
+                io.github.jnesew.comicviewer.render.PriorityBufferingTests::stalePublicationAndPressure);
+        test("runningPrefetchSatisfiesVisibleRequestAfterNavigation",
+                () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.runningPrefetchBecomesVisible(this));
+        test("prefetchRecoversAfterAdmissionOutOfMemory",
+                () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.prefetchRecoversAfterAdmissionOutOfMemory(this));
+        test("manualZoomPrefetchMatchesTheNextFrameCrop",
+                () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.manualZoomPreparesTheNextVisibleCrop(this));
+        test("replacedPrefetchRetriesOnlyForNearerUseOrNewGeneration",
+                () -> io.github.jnesew.comicviewer.render.PriorityBufferingTests.replacedPrefetchWaitsForNearerUseOrNewGeneration(this));
+        databaseTest("upgradeVersionOneToEleven", this::upgrade);
+        databaseTest("folderCollectionMigratesOnce", () -> new LibraryFeatureTests(this, db).preferencesMigration());
+        databaseTest("seriesFavoritesAreIndependent", () -> new LibraryFeatureTests(this, db).seriesFavorites());
+        databaseTest("pagePickerGestures", () -> new LibraryFeatureTests(this, db).pagePickerGestures());
+        databaseTest("mixedSeriesNavigation", () -> new LibraryFeatureTests(this, db).mixedSeriesNavigation());
+        databaseTest("seriesZoomUpgrade", () -> new LibraryFeatureTests(this, db).seriesZoomUpgrade());
+        databaseTest("seriesLayoutUpgradeAndInheritance", () -> new LibraryFeatureTests(this, db).seriesLayout());
+        databaseTest("upgradeVersionTenPreservesLibrary", () -> new LibraryFeatureTests(this, db).upgradeTen());
+        databaseTest("availabilityAcrossIndependentScanTimestamps", () -> new LibraryFeatureTests(this, db).sourceAvailability());
+        databaseTest("sharedCopiesPreserveStateAFirst", () -> new LibraryFeatureTests(this, db).sharedCopies(false));
+        databaseTest("sharedCopiesPreserveStateBFirst", () -> new LibraryFeatureTests(this, db).sharedCopies(true));
+        databaseTest("accessLossAndReaderBusyRemoval", () -> new LibraryFeatureTests(this, db).failuresAndBusyRemoval());
+        databaseTest("differentBytesAndIncompleteTraversalStaySeparate", () -> new LibraryFeatureTests(this, db).conservativeAndPartial());
+        databaseTest("partialCursorExtrasDoNotConfirmMissingComics", () -> new LibraryFeatureTests(this, db).incompleteCursorExtras());
+        databaseTest("failedReplacementsPreserveSavedState", () -> new LibraryFeatureTests(this, db).failedReplacementsPreserveSavedState());
+        databaseTest("scannedSeriesChoiceSurvivesMerge", () -> new LibraryFeatureTests(this, db).duplicateSeriesChoice(false));
+        databaseTest("standaloneChoiceSurvivesMerge", () -> new LibraryFeatureTests(this, db).duplicateSeriesChoice(true));
+        databaseTest("manualOpenDropsObsoleteFingerprint", () -> new LibraryFeatureTests(this, db).singleImportReplacesFingerprint());
+        databaseTest("manualOpenDetectsSamePrefixReplacement", () -> new LibraryFeatureTests(this, db).singleImportDetectsChangedTail());
+        databaseTest("canonicalReplacementDetachesOldCopies",
+                () -> new LibraryFeatureTests(this, db).replacementDetachesOldCopies());
+        databaseTest("scannerPreservesReadingStateWhenReplacementMatchesManual",
+                () -> new LibraryFeatureTests(this, db).replacedScannedComicDoesNotMerge());
+        databaseTest("duplicateVerificationExpiresOnUnverifiedReimport",
+                () -> new LibraryFeatureTests(this, db).unverifiedReimportInvalidatesProof());
+        databaseTest("unrelatedScanPreservesManualFingerprint", () -> new LibraryFeatureTests(this, db).unrelatedScanPreservesManualFingerprint());
+        databaseTest("manualOpenReindexesWhenFullReadFails", () -> new LibraryFeatureTests(this, db).unverifiedManualReimportReindexes(false));
+        databaseTest("manualImportReindexesOverHashBudget", () -> new LibraryFeatureTests(this, db).unverifiedManualReimportReindexes(true));
+        databaseTest("cancelledOpenCanRetrySameUri", () -> new LibraryFeatureTests(this, db).cancelledOpenCanRetrySameUri());
+        databaseTest("overlappingFoldersAndCancelledScan", () -> new LibraryFeatureTests(this, db).overlapAndCancellation());
+        databaseTest("independentManualCopySurvivesFolderRemoval", () -> new LibraryFeatureTests(this, db).independentManualCopy());
+        databaseTest("removeSourceDuringActiveProviderTraversal", () -> new LibraryFeatureTests(this, db).removeDuringTraversal());
+        databaseTest("restartDuringScanAndCoalesceRepeatedRequests", () -> new LibraryFeatureTests(this, db).restartDuringTraversal());
+        test("appearancePreservesReaderBackgroundAndContrast", () -> AppearanceTests.preferencesAndPalettes(this));
+        databaseTest("seriesSearchAndFilterSurviveRecreation", () -> LibraryNavigationTests.recreation(this, db));
+        databaseTest("incompleteScanWarningSurvivesSiblingCompletion",
+                () -> new LibraryFeatureTests(this, db).incompleteScanNotices());
+        databaseTest("mainLibraryOnlyShowsIncompleteScanNotices", () -> LibraryNavigationTests.scanNotices(this, db));
+        databaseTest("compactSeriesCoverAlignmentAfterScrolling", () -> LibraryNavigationTests.seriesCoversStayAligned(this, db));
+        databaseTest("mixedPdfAndComicCoverAlignmentAfterScrolling", () -> LibraryNavigationTests.mixedTitleCoversStayAligned(this, db));
+        test("hybridCardStatusAndIssueBadgesSurviveRecycling",
+                () -> io.github.jnesew.comicviewer.ui.LibraryCardTests.hybridStatusAndBadges(this));
+        databaseTest("rescanReaddsForgottenComics", () -> new LibraryFeatureTests(this, db).rescanReaddsForgottenComics());
     }
 
     private interface TestCase {
         void run() throws Exception;
     }
 
-    private void run(String name, TestCase test) {
+    private void databaseTest(String name, TestCase test) {
+        tests.add(new Case(name, test, true));
+    }
+
+    private void test(String name, TestCase test) {
+        tests.add(new Case(name, test, false));
+    }
+
+    private void execute(Case item) {
+        String name = item.name;
         Bundle status = new Bundle();
         status.putString("id", "InstrumentationTestRunner");
         status.putString("class", getClass().getName());
         status.putString("test", name);
-        status.putInt("numtests", TOTAL);
+        status.putInt("numtests", tests.size());
         status.putInt("current", ++current);
         sendStatus(1, status);
         try {
-            getTargetContext().deleteDatabase(NAME);
-            db = new LibraryDatabase(getTargetContext(), NAME);
-            test.run();
+            if (item.database) {
+                getTargetContext().deleteDatabase(NAME);
+                db = new LibraryDatabase(getTargetContext(), NAME);
+            }
+            item.test.run();
             status.putString("stream", ".");
             sendStatus(0, status);
         } catch (Throwable error) {
@@ -199,8 +240,11 @@ public final class DatabaseTestRunner extends Instrumentation {
             status.putString("stream", "\n" + name + ": " + error + "\n");
             sendStatus(-2, status);
         } finally {
-            if (db != null) db.close();
-            getTargetContext().deleteDatabase(NAME);
+            if (item.database) {
+                if (db != null) db.close();
+                db = null;
+                getTargetContext().deleteDatabase(NAME);
+            }
         }
     }
 
@@ -468,8 +512,8 @@ public final class DatabaseTestRunner extends Instrumentation {
                 cache.put(i < 5 ? firstOwner : secondOwner, new TileKey(i, 1, 1f, 0, 0, 1000, 1000), tile);
                 check(cache.usedBytes() <= cache.limitBytes());
             }
-            check(cache.take(firstOwner, new TileKey(0, 1, 1f, 0, 0, 1000, 1000)) == null);
-            check(cache.take(secondOwner, new TileKey(8, 1, 1f, 0, 0, 1000, 1000)) == tile);
+            check(!cache.contains(firstOwner, new TileKey(0, 1, 1f, 0, 0, 1000, 1000)));
+            check(cache.contains(secondOwner, new TileKey(8, 1, 1f, 0, 0, 1000, 1000)));
             long retained = cache.usedBytes();
             cache.removeOwner(firstOwner);
             check(cache.usedBytes() <= retained);
@@ -507,7 +551,7 @@ public final class DatabaseTestRunner extends Instrumentation {
         }
         db = new LibraryDatabase(getTargetContext(), NAME);
         ReadingProgress p = db.get("legacy");
-        equal(13, db.getReadableDatabase().getVersion()); equal("Vanha 🦊", p.originalTitle);
+        equal(15, db.getReadableDatabase().getVersion()); equal("Vanha 🦊", p.originalTitle);
         equal(4, p.page); equal(30, p.pageCount); equal(123L, p.addedAt);
         check(p.manualSource && p.available && !p.titleOverride);
         check(p.readingModeOverride && !p.readingDirectionOverride);

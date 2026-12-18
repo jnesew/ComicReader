@@ -77,6 +77,30 @@ public class RenderExperimentTest {
                 RenderTuning.reader(64).cacheBytes(256 * MIB, BufferingPolicy.INCREASED));
     }
 
+    @Test public void readerRenewsOnlyTallRasterPlansAndKeepsIsolatedControls() {
+        assertTrue(RenderTuning.READER.continuesPrefetch(true));
+        assertFalse(RenderTuning.READER.continuesPrefetch(false));
+        assertFalse(RenderTuning.BASELINE.continuesPrefetch(true));
+        RenderTuning control = RenderTuning.experiment(RenderTuning.Experiment.CONTROL);
+        assertFalse(control.continuesPrefetch(true));
+        assertEquals(-1, control.skippedPage(-1, 0, 2));
+        assertFalse(RenderTuning.experiment(RenderTuning.Experiment.RETENTION).continuesPrefetch(true));
+        assertEquals(-1, RenderTuning.experiment(RenderTuning.Experiment.CONTINUITY).skippedPage(-1, 0, 2));
+    }
+
+    @Test public void jumpChainsKeepTheFirstSkippedNeighborUntilAnAdjacentTurn() {
+        RenderTuning reader = RenderTuning.READER;
+        int skipped = reader.skippedPage(-1, 0, 2);
+        assertEquals(1, skipped);
+        assertEquals(1, reader.skippedPage(skipped, 2, 4));
+        assertEquals(1, reader.skippedPage(skipped, 4, 0));
+        assertEquals(1, reader.skippedPage(skipped, 0, 0));
+        assertEquals(-1, reader.skippedPage(skipped, 0, 1));
+        assertEquals(-1, reader.skippedPage(skipped, 2, 3));
+        assertEquals(4, reader.skippedPage(-1, 5, 1));
+        assertEquals(-1, reader.skippedPage(4, 1, 0));
+    }
+
     @Test public void requestedCapacityIsClippedAndStandardCannotEnableExtraWork() {
         RenderTuning tuning = new RenderTuning(true, true, true, true, 96);
         assertEquals(96 * MIB, tuning.cacheBytes(512 * MIB, BufferingPolicy.HIGH));
@@ -115,7 +139,7 @@ public class RenderExperimentTest {
         java.util.Map<String, Number> values = metrics.finish(10_000_000);
         // First millisecond has no visible frame, followed by four ms with half missing.
         assertEquals(3.0, values.get("exact_missing_area_ms").doubleValue(), .00001);
-        metrics.beginFrame(20_000_000); metrics.decode(true, 20, 20);
+        metrics.beginFrame(20_000_000); metrics.decode(true, false, 20, 20);
         assertEquals(2, values.get("draws").intValue());
         assertEquals(0, metrics.finish(30_000_000).get("decoded_tiles").intValue());
     }
@@ -134,25 +158,35 @@ public class RenderExperimentTest {
         metrics.beginFrame(2_000_000); metrics.area(100, true); metrics.endFrame();
         assertEquals(3, metrics.snapshot(4_000_000).get("exact_missing_area_ms").doubleValue(), .00001);
         metrics.snapshot(3_000_000); // A caller sampled before waiting for the metric lock.
-        metrics.decode(true, 2_000_000, 3_000_000);
+        metrics.decode(true, false, 2_000_000, 3_000_000);
         assertEquals(4, metrics.finish(5_000_000).get("exact_missing_area_ms").doubleValue(), .00001);
         assertEquals(1, metrics.snapshot(9_000_000).get("decoded_tiles").intValue());
     }
 
-    @Test public void combinedPeakUsesSimultaneousRetainedAndPendingBytes() {
-        RenderMetrics metrics = new RenderMetrics(); metrics.start(1);
-        metrics.memory(0, 0, 24 * MIB, 0); metrics.memory(0, 0, 0, 16 * MIB);
-        assertEquals(24 * MIB, metrics.finish(2).get("peak_shared_plus_pending_bytes").longValue());
-    }
-
-    @Test public void totalPixelPeakIncludesVisibleOutputWithoutChangingOptionalAccounting() {
+    @Test public void sessionAndOptionalPeaksUseSimultaneousSamples() {
         RenderMetrics metrics = new RenderMetrics(); metrics.start(1);
         metrics.memory(16 * MIB, 8 * MIB, 4 * MIB, 2 * MIB, 3 * MIB);
-        metrics.memory(0, 0, 8 * MIB, 0, 0);
+        metrics.memory(0, 0, 24 * MIB, 0);
+        metrics.memory(0, 0, 0, 16 * MIB);
         var result = metrics.finish(2);
         assertEquals(33 * MIB, result.get("peak_session_pixel_bytes").longValue());
-        assertEquals(8 * MIB, result.get("peak_shared_plus_pending_bytes").longValue());
+        assertEquals(24 * MIB, result.get("peak_shared_plus_pending_bytes").longValue());
         assertEquals(3 * MIB, result.get("peak_visible_pending_bytes").longValue());
+    }
+
+    @Test public void queueTimingsSeparateDetailCoverageAndOptionalWork() {
+        RenderMetrics metrics = new RenderMetrics();
+        metrics.start(1);
+        metrics.decode(true, false, 1, 7_000_000);
+        metrics.decode(false, true, 1, 2_000_000);
+        metrics.decode(false, false, 1, 3_000_000);
+        metrics.decode(false, false, 1, 1_000_000);
+        java.util.Map<String, Number> result = metrics.finish(2);
+        assertEquals(13, result.get("queue_ms").intValue());
+        assertEquals(7, result.get("speculative_queue_ms").intValue());
+        assertEquals(2, result.get("coarse_queue_ms").intValue());
+        assertEquals(4, result.get("detail_queue_ms").intValue());
+        assertEquals(2, result.get("detail_decoded_tiles").intValue());
     }
 
     @Test public void diagnosticsDistinguishFullCapacityFromMemoryGuardRefusal() {

@@ -210,10 +210,11 @@ final class ImageFolderTests {
                 old.toggleBookmark("existing", 2); old.toggleFavorite("existing"); old.setReadStatus("existing", true);
                 old.getWritableDatabase().execSQL("DROP TABLE image_folder_bookmarks");
                 old.getWritableDatabase().execSQL("DROP TABLE image_folders");
+                LibraryFeatureTests.restoreLegacySeries(old.getWritableDatabase(), true);
                 old.getWritableDatabase().setVersion(11);
             }
             try (LibraryDatabase upgraded = new LibraryDatabase(context, name)) {
-                check(upgraded.getReadableDatabase().getVersion() == 13, "Schema did not upgrade");
+                check(upgraded.getReadableDatabase().getVersion() == 15, "Schema did not upgrade");
                 check(upgraded.get("existing").favorite && upgraded.get("existing").read &&
                         upgraded.isBookmarked("existing", 2), "Schema upgrade lost state");
                 try (var rows = upgraded.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM image_folders", null)) {

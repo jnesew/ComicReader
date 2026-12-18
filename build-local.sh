@@ -40,6 +40,10 @@ property_value() {
 }
 
 version_properties="$project_dir/gradle.properties"
+if [[ "$signing_mode" == signed ]] && grep -q '^comicViewerHybridFromCode=' "$version_properties"; then
+    echo 'Hybrid signing requires scripts/prepare-obtainium-release.sh. Use --unsigned for local builds.' >&2
+    exit 1
+fi
 version_code="$(property_value comicViewerVersionCode "$version_properties")"
 version_name="$(property_value comicViewerVersionName "$version_properties")"
 artifact_prefix="$(property_value comicViewerArtifactPrefix "$version_properties")"

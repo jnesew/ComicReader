@@ -56,11 +56,12 @@ final class PublicationMetadataTests {
                 old.toggleFavorite("comic"); old.toggleBookmark("comic", 1); old.setReadStatus("comic", true);
                 old.replacePageIndex("comic", List.of(new PageInfo("page", 100, 200)));
                 old.getWritableDatabase().execSQL("DROP TABLE publication_metadata");
+                LibraryFeatureTests.restoreLegacySeries(old.getWritableDatabase(), true);
                 old.getWritableDatabase().setVersion(12);
             }
             try (LibraryDatabase upgraded = new LibraryDatabase(context, name)) {
                 var saved = upgraded.get("comic");
-                check(upgraded.getReadableDatabase().getVersion() == 13, "Schema 12 did not upgrade");
+                check(upgraded.getReadableDatabase().getVersion() == 15, "Schema 12 did not upgrade");
                 check(saved.favorite && saved.read && upgraded.isBookmarked("comic", 1) &&
                         upgraded.pageIndex("comic").size() == 1 && saved.seriesTitle.equals("Series"), "Migration lost library state");
                 check(upgraded.metadataNeedingBackfill(10).size() == 1, "Existing metadata was not queued for refresh");

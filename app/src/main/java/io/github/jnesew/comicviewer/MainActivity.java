@@ -363,6 +363,7 @@ public final class MainActivity extends Activity implements
             return true;
         }
         if (session.isActive()) {
+            if (reader.dismissPageNavigation()) return true;
             onHome();
             return true;
         }

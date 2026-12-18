@@ -105,6 +105,57 @@ public final class FormatRenderingTests {
         finally { file.delete(); }
     }
 
+    /** The top portion of limit.png has identical high-contrast rows across both tile axes. */
+    public static void fractionalStripFrames(Instrumentation instrumentation) {
+        File file = new File(instrumentation.getTargetContext().getCacheDir(), "moving-strip.cbz");
+        try {
+            archive(instrumentation, file, false);
+            for (boolean hardware : android.os.Build.VERSION.SDK_INT >= 29
+                    ? new boolean[]{false, true} : new boolean[]{false}) {
+                RenderMetrics metrics = new RenderMetrics();
+                RenderCoordinator shared = new RenderCoordinator(256L << 20, BufferingPolicy.STANDARD,
+                        () -> true, () -> 0, RenderTuning.READER, metrics);
+                try (ComicDocument document = open(instrumentation, file);
+                     Fixture f = new Fixture(instrumentation, document, shared, hardware)) {
+                    int inset = Ui.dp(f.context, 8);
+                    metrics.start(SystemClock.elapsedRealtimeNanos());
+                    f.main(() -> {
+                        ReadingProgress progress = new ReadingProgress();
+                        progress.uri = document.key();
+                        progress.readingMode = ComicCanvasView.CONTINUOUS;
+                        f.view.setRenderExperiment(RenderTuning.READER, metrics);
+                        f.view.setDocument(f.renderer, document.pages(), progress);
+                        f.view.showPage(5, 400f / 262144);
+                    });
+                    f.await(() -> metrics.missingFraction() == 0 && f.stripHasNoGaps(inset),
+                            "Strip did not settle on both sides of the tile boundaries");
+                    // Move the seam through the viewport without crossing into a cold tile.
+                    // Check each first draw, without waiting for retries or refinement.
+                    int[] pixels = new int[800 * 600];
+                    for (float top : new float[]{400.25f, 450.5f, 510.75f, 450.5f, 400.25f, 350.125f}) {
+                        f.main(() -> {
+                            f.view.showPage(5, top / 262144);
+                            f.draw();
+                        });
+                        f.output.getPixels(pixels, 0, 800, 0, 0, 800, 600);
+                        ReaderGeometryTests.check(metrics.missingFraction() == 0,
+                                "A warm fractional frame lost its detail");
+                        for (int y = 0; y < 600; y++) {
+                            for (int x = inset + 1; x < 799 - inset; x++) {
+                                int color = pixels[y * 800 + x];
+                                if (Math.max(Color.red(color), Color.blue(color)) < 235) {
+                                    throw new AssertionError("Dark gap at " + x + "," + y +
+                                            " for source row " + top + ", hardware=" + hardware);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (IOException error) { throw new AssertionError(error); }
+        finally { file.delete(); }
+    }
+
     public static void platformXmlSecurity() {
         for (Charset encoding : new Charset[]{StandardCharsets.UTF_8, StandardCharsets.UTF_16,
                 StandardCharsets.UTF_16LE, StandardCharsets.UTF_16BE}) {
@@ -366,13 +417,14 @@ public final class FormatRenderingTests {
             main(() -> { view.layout(0, 0, 800, 600); view.setDocument(renderer, document.pages(), new ReadingProgress()); });
         }
         void main(Runnable runnable) { ReaderGeometryTests.onMain(instrumentation, runnable); }
+        void draw() {
+            if (hardwareFrame != null) hardwareFrame.draw(view::draw, output);
+            else view.draw(new Canvas(output));
+        }
         void await(java.util.function.BooleanSupplier ready, String message) {
             long until = SystemClock.elapsedRealtime() + 15000;
             do {
-                main(() -> {
-                    if (hardwareFrame != null) hardwareFrame.draw(view, output);
-                    else view.draw(new Canvas(output));
-                });
+                main(this::draw);
                 ReaderGeometryTests.check(error.get() == null, "Render failure: " + error.get());
                 if (ready.getAsBoolean()) return;
                 SystemClock.sleep(20);
@@ -408,52 +460,6 @@ public final class FormatRenderingTests {
                 if (hardwareFrame != null) hardwareFrame.close();
             });
             output.recycle();
-        }
-    }
-
-    /** Exercise Android's real GPU Canvas rather than treating bitmap Canvas output as GPU evidence. */
-    @android.annotation.TargetApi(29)
-    private static final class HardwareFrame implements AutoCloseable {
-        final android.media.ImageReader images = android.media.ImageReader.newInstance(
-                800, 600, android.graphics.PixelFormat.RGBA_8888, 2,
-                android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE |
-                        android.hardware.HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
-        final android.graphics.RenderNode node = new android.graphics.RenderNode("strip-regression");
-        final android.graphics.HardwareRenderer renderer = new android.graphics.HardwareRenderer();
-
-        HardwareFrame() {
-            node.setPosition(0, 0, 800, 600);
-            renderer.setSurface(images.getSurface());
-            renderer.setContentRoot(node);
-        }
-
-        void draw(ComicCanvasView view, Bitmap output) {
-            Canvas canvas = node.beginRecording();
-            try {
-                ReaderGeometryTests.check(canvas.isHardwareAccelerated(), "GPU diagnostic used software Canvas");
-                view.draw(canvas);
-            } finally { node.endRecording(); }
-            renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
-            try (android.media.Image image = images.acquireNextImage()) {
-                ReaderGeometryTests.check(image != null, "GPU diagnostic produced no image");
-                try (android.hardware.HardwareBuffer buffer = image.getHardwareBuffer()) {
-                    ReaderGeometryTests.check(buffer != null, "GPU diagnostic produced no buffer");
-                    Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, null);
-                    ReaderGeometryTests.check(hardware != null, "GPU diagnostic produced no bitmap");
-                    try {
-                        Bitmap readable = hardware.copy(Bitmap.Config.ARGB_8888, false);
-                        ReaderGeometryTests.check(readable != null, "GPU diagnostic could not read pixels");
-                        try { new Canvas(output).drawBitmap(readable, 0, 0, null); }
-                        finally { readable.recycle(); }
-                    } finally { hardware.recycle(); }
-                }
-            }
-        }
-
-        @Override public void close() {
-            node.discardDisplayList();
-            renderer.destroy();
-            images.close();
         }
     }
 }

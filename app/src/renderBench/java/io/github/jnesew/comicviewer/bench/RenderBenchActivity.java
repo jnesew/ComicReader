@@ -7,8 +7,6 @@ import android.os.*;
 import android.view.*;
 import android.widget.*;
 import io.github.jnesew.comicviewer.R;
-import io.github.jnesew.comicviewer.render.ComicCanvasView;
-import io.github.jnesew.comicviewer.render.RenderCoordinator;
 import org.json.JSONObject;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -24,15 +22,17 @@ public final class RenderBenchActivity extends Activity {
     private volatile boolean running;
     private volatile boolean destroyed;
     private volatile BenchFrames frameStats;
-    private volatile RenderCoordinator activeCache;
+    record Cache(Runnable suspend, Runnable trim) { }
+    private volatile Cache activeCache;
     private volatile String interruptionReason = "";
     private HandlerThread frameThread;
     private Handler frameHandler;
     private Spinner suites;
     private EditText osLabel;
     private TextView status;
-    private File lastRun;
-    private boolean exportFixtures;
+    private static final int EXPORT_RESULTS = 51, EXPORT_FIXTURES = 52;
+    private volatile String stagePrefix = "";
+    private int selectedSuite;
     private String selectedOs = "";
 
     @Override public void onCreate(Bundle saved) {
@@ -43,13 +43,13 @@ public final class RenderBenchActivity extends Activity {
             BenchFrames active = frameStats;
             if (active != null) active.add(metrics, dropped);
         }, frameHandler);
-        lastRun = BenchFiles.latest(this);
-        home(lastRun == null ? getString(R.string.bench_ready) : getString(R.string.bench_incomplete));
+        home(getString(R.string.bench_ready));
         // Explicit emulator automation entry. Normal launcher use never starts tests automatically.
         String requested = getIntent().getStringExtra("suite");
         if ("smoke".equals(requested) || "smoke_all".equals(requested) || "smoke_v2".equals(requested) || "smoke_v2_session".equals(requested) ||
                 "smoke_candidate".equals(requested) || "smoke_candidate_session".equals(requested) ||
-                "smoke_scrolling".equals(requested)) main.postDelayed(() -> start(requested), 600);
+                "smoke_round3".equals(requested) || "smoke_experiments".equals(requested) ||
+                "smoke_diagnostics".equals(requested) || "smoke_scrolling".equals(requested) || "smoke_comprehensive".equals(requested)) main.postDelayed(() -> start(requested), 600);
     }
 
     private void home(String message) {
@@ -66,10 +66,17 @@ public final class RenderBenchActivity extends Activity {
         osLabel = new EditText(this); osLabel.setSingleLine(); osLabel.setHint(R.string.bench_os_hint); osLabel.setText(selectedOs); column.addView(osLabel);
         suites = new Spinner(this);
         suites.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
-                new String[]{getString(R.string.bench_scrolling), getString(R.string.bench_candidate), getString(R.string.bench_candidate_sustained), getString(R.string.bench_focused), getString(R.string.bench_sustained), getString(R.string.bench_quick), getString(R.string.bench_full), getString(R.string.bench_soak)}));
+                new String[]{getString(OriginRunner.REVISION.isEmpty() ? R.string.bench_round3 : R.string.bench_comparison),
+                        getString(R.string.bench_comprehensive), getString(R.string.bench_experiments), getString(R.string.bench_scrolling), getString(R.string.bench_candidate), getString(R.string.bench_candidate_sustained), getString(R.string.bench_focused), getString(R.string.bench_sustained), getString(R.string.bench_quick), getString(R.string.bench_full), getString(R.string.bench_soak), getString(R.string.bench_diagnostics)}));
+        suites.setSelection(selectedSuite);
         column.addView(suites);
         button(column, R.string.bench_run, () -> start(BenchPlan.SUITES[suites.getSelectedItemPosition()]));
-        button(column, R.string.bench_export, () -> export(false));
+        int count = BenchFiles.savedRuns(getFilesDir()).length;
+        Button export = new Button(this);
+        export.setText(getString(R.string.bench_export, count));
+        export.setEnabled(count > 0);
+        export.setOnClickListener(v -> export(false));
+        column.addView(export);
         button(column, R.string.bench_fixtures, () -> export(true));
         status = new TextView(this); status.setText(message); status.setTextIsSelectable(true); column.addView(status);
         TextView manual = new TextView(this); manual.setText(R.string.bench_manual); column.addView(manual);
@@ -80,40 +87,60 @@ public final class RenderBenchActivity extends Activity {
     }
     private void start(String suite) {
         if (running || destroyed) return;
+        selectedSuite = suites.getSelectedItemPosition();
         selectedOs = osLabel.getText().toString().trim();
         if (selectedOs.length() > 100) selectedOs = selectedOs.substring(0, 100);
         running = true; stopped.set(false); interruptionReason = "";
         ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                 .hideSoftInputFromWindow(osLabel.getWindowToken(), 0);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        stagePrefix = "";
         progress(suite);
         worker.execute(() -> {
-            BenchFiles files = null; String outcome = "completed";
-            try {
-                files = new BenchFiles(this, suite, selectedOs); lastRun = files.directory;
-                outcome = new BenchRunner(this, stopped, suite, files).run();
-            } catch (InterruptedException interrupted) { outcome = "interrupted"; }
-            catch (Exception | AssertionError | OutOfMemoryError failure) { outcome = "failed: " + failure; }
-            final String end = outcome;
-            try {
-                if (files != null) files.write("state.json", new JSONObject().put("status", end)
-                        .put("interruption_reason", interruptionReason).toString(2));
-            } catch (Exception ignored) { }
+            java.util.List<String> stages = BenchPlan.stages(suite);
+            long batch = System.currentTimeMillis();
+            StringBuilder details = new StringBuilder();
+            String outcome = "completed";
+            for (int i = 0; i < stages.size(); i++) {
+                if (stopped.get() || destroyed) { outcome = "interrupted"; break; }
+                String part = stages.get(i);
+                stagePrefix = stages.size() == 1 ? "" : (i + 1) + "/" + stages.size() + " · ";
+                progress(part);
+                BenchFiles files = null;
+                String end;
+                JSONObject state = new JSONObject();
+                try {
+                    files = new BenchFiles(this, part, selectedOs, batch, i + 1, stages.size());
+                    end = new BenchBatch(this, stopped, part, files).run(state);
+                } catch (InterruptedException interrupted) { end = "interrupted"; }
+                catch (Exception | AssertionError | OutOfMemoryError failure) { end = "failed: " + failure; }
+                if (files != null) {
+                    try {
+                        files.write("state.json", state.put("status", end)
+                                .put("interruption_reason", interruptionReason).toString(2));
+                    } catch (Exception error) { end = "failed: " + error; }
+                }
+                details.append(stagePrefix).append(part).append(" · ").append(end).append('\n');
+                if (stages.size() == 1 && files != null) details.append(summary(files.directory));
+                if (!end.equals("completed")) outcome = end;
+                if (!end.equals("completed") && !end.equals("completed_with_case_errors")) break;
+            }
+            final String result = getString(R.string.bench_finished, outcome) + "\n" + details;
             running = false;
             main.post(() -> {
                 if (destroyed) return;
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                home(getString(R.string.bench_finished, end) + "\n" + summary());
+                home(result);
             });
         });
     }
-    void progress(String id) { main.post(() -> { if (!destroyed && status != null) status.setText(getString(R.string.bench_running, id)); }); }
-    void showCanvas(ComicCanvasView canvas, String id) {
+    void progress(String id) { main.post(() -> { if (!destroyed && status != null) status.setText(getString(R.string.bench_running, stagePrefix + id)); }); }
+    void showCanvas(View canvas, String id) {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         Button stop = new Button(this); stop.setText(R.string.bench_stop); stop.setOnClickListener(v -> stopRun("user_stop"));
         root.addView(stop);
         status = new TextView(this); status.setSingleLine(true); status.setTextSize(12);
-        status.setEllipsize(android.text.TextUtils.TruncateAt.END); status.setText(id); root.addView(status);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END); status.setText(getString(R.string.bench_case, stagePrefix, id)); root.addView(status);
         root.addView(canvas, new LinearLayout.LayoutParams(-1, 0, 1)); setContentView(root);
         safeInsets(root);
     }
@@ -157,17 +184,17 @@ public final class RenderBenchActivity extends Activity {
         frameStats = null; frames.seal();
         return frames.result();
     }
-    void activeCache(RenderCoordinator cache) {
+    void activeCache(Cache cache) {
         activeCache = cache;
-        if (cache != null && stopped.get()) cache.setForeground(false);
+        if (cache != null && stopped.get()) cache.suspend().run();
     }
     String interruptionReason() { return interruptionReason; }
     private void stopRun(String reason) {
         interruptionReason = reason; stopped.set(true);
-        RenderCoordinator cache = activeCache;
-        if (cache != null) cache.setForeground(false);
+        Cache cache = activeCache;
+        if (cache != null) cache.suspend().run();
     }
-    private String summary() {
+    private String summary(File lastRun) {
         try {
             File file = new File(lastRun, "summary.txt");
             if (file.length() > 256 * 1024) return file.getName();
@@ -176,21 +203,26 @@ public final class RenderBenchActivity extends Activity {
     }
     private void export(boolean fixtures) {
         if (running) return;
-        if (!fixtures && lastRun == null) { status.setText(R.string.bench_no_results); return; }
-        exportFixtures = fixtures;
-        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-                .putExtra(Intent.EXTRA_TITLE, fixtures ? "comicviewer-synthetic-comics.zip" : "comicviewer-render-results-" + lastRun.getName() + ".zip");
-        startActivityForResult(intent, 51);
+        String filename = fixtures ? "comicviewer-synthetic-comics.zip"
+                : "comicviewer-render-" + io.github.jnesew.comicviewer.BuildConfig.BENCH_SOURCE
+                        + "-" + System.currentTimeMillis() + ".zip";
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/zip").putExtra(Intent.EXTRA_TITLE, filename);
+        startActivityForResult(intent, fixtures ? EXPORT_FIXTURES : EXPORT_RESULTS);
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != 51 || result != RESULT_OK || data == null || data.getData() == null) return;
-        android.net.Uri uri = data.getData(); boolean fixtures = exportFixtures; File run = lastRun;
+        if ((request != EXPORT_RESULTS && request != EXPORT_FIXTURES) || result != RESULT_OK
+                || data == null || data.getData() == null) return;
+        android.net.Uri uri = data.getData();
+        boolean fixtures = request == EXPORT_FIXTURES;
+        File[] runs = fixtures ? new File[0] : BenchFiles.savedRuns(getFilesDir());
+        if (!fixtures && runs.length == 0) { status.setText(R.string.bench_no_results); return; }
         worker.execute(() -> {
             try {
                 OutputStream output = getContentResolver().openOutputStream(uri);
                 if (output == null) throw new IOException("Cannot open export destination");
-                BenchFiles.export(this, run, output, fixtures);
+                BenchFiles.export(this, runs, output, fixtures);
                 main.post(() -> { if (!destroyed) status.setText(R.string.bench_saved); });
             } catch (Exception error) { main.post(() -> { if (!destroyed) status.setText(getString(R.string.bench_error, error.toString())); }); }
         });
@@ -205,16 +237,16 @@ public final class RenderBenchActivity extends Activity {
         if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             stopRun("ui_hidden");
         } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
-            RenderCoordinator cache = activeCache;
-            if (cache != null) cache.onMemoryPressure();
+            Cache cache = activeCache;
+            if (cache != null) cache.trim().run();
             stopRun("system_trim_" + level);
         }
     }
     @Override public void onLowMemory() {
         super.onLowMemory();
         if (running) {
-            RenderCoordinator cache = activeCache;
-            if (cache != null) cache.onMemoryPressure();
+            Cache cache = activeCache;
+            if (cache != null) cache.trim().run();
             stopRun("system_low_memory");
         }
     }

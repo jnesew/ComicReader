@@ -66,6 +66,12 @@ installation links still describe the published upstream app until you change th
 
 ## Establish your signing identity
 
+For the single-signer first publication below, remove `comicViewerHybridFromCode`
+from `gradle.properties` and remove `scripts/release-hybrid.json` in your fork.
+PComics rotation proofs and public pins belong to its own distribution. To migrate
+an existing fork later, follow the [hybrid setup](RELEASING.md#signing-setup)
+with your own keys, certificate pins and starting version code.
+
 Generate a key you control, or use an existing independently trusted key. For example,
 these commands prompt for passwords rather than placing them in command arguments:
 

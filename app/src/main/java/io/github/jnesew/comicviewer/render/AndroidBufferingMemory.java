@@ -38,7 +38,13 @@ public final class AndroidBufferingMemory implements BooleanSupplier {
         return hasRoomFor(0L);
     }
 
-    public synchronized boolean hasRoomFor(long additionalBytes) {
+    public boolean hasRoomFor(long additionalBytes) {
+        return headroomBytes() >= Math.max(0L, additionalBytes);
+    }
+
+    long headroomBytes() { return headroomBytes(null); }
+
+    synchronized long headroomBytes(RenderTrace trace) {
         long now = SystemClock.elapsedRealtime();
         if (now >= nextSystemSample) {
             nextSystemSample = now + SYSTEM_SAMPLE_INTERVAL_MS;
@@ -53,12 +59,17 @@ public final class AndroidBufferingMemory implements BooleanSupplier {
                 // Unknown pressure must not authorize extra decoding.
             }
         }
-        if (!known) return false;
+        if (!known) {
+            if (trace != null) trace.memory(-1, -1, -1, -1, 4);
+            return BufferingPolicy.PRESSURE;
+        }
         Runtime runtime = Runtime.getRuntime();
         long availableHeap = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory());
-        return BufferingPolicy.hasMemoryRoom(heapBytes, availableHeap,
-                Debug.getNativeHeapAllocatedSize() + Math.max(0L, additionalBytes),
-                system.totalMem, Math.max(0L, system.availMem - Math.max(0L, additionalBytes)),
+        long nativeBytes = Debug.getNativeHeapAllocatedSize();
+        if (trace != null) trace.memory(availableHeap, nativeBytes, system.availMem,
+                system.threshold, (system.lowMemory ? 1 : 0) | (lowRam ? 2 : 0));
+        return BufferingPolicy.headroomBytes(heapBytes, availableHeap, nativeBytes,
+                system.totalMem, system.availMem,
                 system.threshold, system.lowMemory, lowRam);
     }
 }

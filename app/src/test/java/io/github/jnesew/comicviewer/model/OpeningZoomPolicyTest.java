@@ -6,55 +6,52 @@ import org.junit.Test;
 
 public final class OpeningZoomPolicyTest {
     @Test
-    public void rememberedPerTitleZoomWinsOverGlobalDefault() {
-        OpeningZoomPolicy.OpeningZoom result = OpeningZoomPolicy.resolve(
-                true, true, "manual", 2.25f, OpeningZoomPolicy.FIT_PAGE);
-
-        assertEquals("manual", result.mode());
-        assertEquals(2.25f, result.zoom(), 0.0001f);
+    public void seriesFitAppliesUntilAnIssueHasRememberedZoom() {
+        ReadingProgress issue = new ReadingProgress();
+        issue.seriesId = 4;
+        issue.seriesZoom = "fit_page";
+        issue.read = true; // Marking read without opening does not create remembered zoom.
+        assertEquals("fit_page", OpeningZoomPolicy.resolve(issue, true, "fit_width").mode());
+        issue.lastOpened = 23L;
+        issue.zoomMode = "manual";
+        issue.zoom = 2.25f;
+        OpeningZoomPolicy.OpeningZoom remembered = OpeningZoomPolicy.resolve(issue, true, "fit_width");
+        assertEquals("manual", remembered.mode());
+        assertEquals(2.25f, remembered.zoom(), 0.0001f);
+        assertEquals("fit_page", OpeningZoomPolicy.resolve(issue, false, "fit_width").mode());
+        issue.seriesZoom = "fit_width";
+        assertEquals("fit_width", OpeningZoomPolicy.resolve(issue, false, "fit_page").mode());
+        issue.seriesZoom = "manual";
+        assertEquals("fit_page", OpeningZoomPolicy.resolve(issue, false, "fit_page").mode());
+        issue.seriesId = 0;
+        issue.seriesZoom = "fit_width";
+        assertEquals("fit_page", OpeningZoomPolicy.resolve(issue, false, "fit_page").mode());
     }
 
     @Test
-    public void globalDefaultIsUsedWithoutRememberedPerTitleZoom() {
-        OpeningZoomPolicy.OpeningZoom result = OpeningZoomPolicy.resolve(
-                true, false, OpeningZoomPolicy.FIT_WIDTH, 1f, OpeningZoomPolicy.FIT_PAGE);
-
-        assertEquals(OpeningZoomPolicy.FIT_PAGE, result.mode());
+    public void fallsBackToGlobalThenFitWidthForMissingOrInvalidSettings() {
+        ReadingProgress issue = new ReadingProgress();
+        assertEquals("fit_page", OpeningZoomPolicy.resolve(issue, true, "fit_page").mode());
+        assertEquals("fit_width", OpeningZoomPolicy.resolve(issue, true, "").mode());
+        issue.lastOpened = 1L;
+        issue.zoomMode = "manual";
+        issue.zoom = Float.NaN;
+        assertEquals("fit_page", OpeningZoomPolicy.resolve(issue, true, "fit_page").mode());
+        issue.zoomMode = "unexpected";
+        issue.zoom = 3f;
+        OpeningZoomPolicy.OpeningZoom result = OpeningZoomPolicy.resolve(issue, true, "unexpected");
+        assertEquals("fit_width", result.mode());
         assertEquals(1f, result.zoom(), 0.0001f);
-    }
-
-    @Test
-    public void globalDefaultWinsWhenPerTitleMemoryIsDisabled() {
-        OpeningZoomPolicy.OpeningZoom result = OpeningZoomPolicy.resolve(
-                false, true, "manual", 3f, OpeningZoomPolicy.FIT_PAGE);
-
-        assertEquals(OpeningZoomPolicy.FIT_PAGE, result.mode());
-        assertEquals(1f, result.zoom(), 0.0001f);
-    }
-
-    @Test
-    public void builtInFitWidthIsUsedWhenNeitherSettingExists() {
-        OpeningZoomPolicy.OpeningZoom result = OpeningZoomPolicy.resolve(
-                true, false, "", 1f, OpeningZoomPolicy.APP_DEFAULT);
-
-        assertEquals(OpeningZoomPolicy.FIT_WIDTH, result.mode());
-        assertEquals(1f, result.zoom(), 0.0001f);
-    }
-
-    @Test
-    public void invalidStoredValuesFallBackSafely() {
-        OpeningZoomPolicy.OpeningZoom result = OpeningZoomPolicy.resolve(
-                true, true, "unexpected", Float.NaN, "unexpected");
-
-        assertEquals(OpeningZoomPolicy.FIT_WIDTH, result.mode());
-        assertEquals(OpeningZoomPolicy.APP_DEFAULT,
-                OpeningZoomPolicy.normalizeGlobalDefault("unexpected"));
+        assertEquals(OpeningZoomPolicy.APP_DEFAULT, OpeningZoomPolicy.normalizeGlobalDefault("unexpected"));
     }
 
     @Test
     public void rememberedContinuousZoomIsPreserved() {
-        OpeningZoomPolicy.OpeningZoom result = OpeningZoomPolicy.resolve(
-                true, true, "continuous", 1.6f, OpeningZoomPolicy.FIT_PAGE);
+        ReadingProgress issue = new ReadingProgress();
+        issue.lastOpened = 1L;
+        issue.zoomMode = "continuous";
+        issue.zoom = 1.6f;
+        OpeningZoomPolicy.OpeningZoom result = OpeningZoomPolicy.resolve(issue, true, "fit_page");
 
         assertEquals("continuous", result.mode());
         assertEquals(1.6f, result.zoom(), 0.0001f);

@@ -20,12 +20,16 @@ import warnings
 PACKAGE = "io.github.jnesew.comicviewer"
 RETIRED_PACKAGE = "com.localtools.comicviewer"
 BUILD_TOOLS = "35.0.1"
+HYBRID_TOOLS = "37.0.0"
+HYBRID_ROLES = ("classical", "pqc")
 MAX_CODE = 2_100_000_000
 SIGNING_ENV = {
     "COMICVIEWER_SIGNING_PROPERTIES", "COMICVIEWER_KEYSTORE_PATH",
     "COMICVIEWER_STORE_PASSWORD", "COMICVIEWER_KEY_ALIAS", "COMICVIEWER_KEY_PASSWORD",
 }
 PASSWORD_ENV = {"COMICVIEWER_STORE_PASSWORD", "COMICVIEWER_KEY_PASSWORD"}
+PASSWORD_ENV.update(f"COMICVIEWER_{role.upper()}_PASSWORD" for role in HYBRID_ROLES)
+SIGNING_ENV.update(PASSWORD_ENV | {"COMICVIEWER_HYBRID_DIR"})
 CERTIFICATE_PIN = Path("scripts/release-certificate.sha256")
 LOCAL_SIGNING = Path("signing/release.local.json")
 STABLE = r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -139,6 +143,41 @@ def expected_certificate(root, env):
         require(normalize_certificate(env["COMICVIEWER_EXPECTED_CERT_SHA256"]) == expected,
                 "COMICVIEWER_EXPECTED_CERT_SHA256 disagrees with the tracked certificate pin; remove the stale variable or review the pin.")
     return expected
+
+
+def hybrid_policy(root, code, base):
+    key = "comicViewerHybridFromCode"
+    start = properties((root / "gradle.properties").read_text(encoding="utf-8"), unique=(key,)).get(key)
+    path = root / "scripts/release-hybrid.json"
+    if start is None:
+        require(not path.exists(), "Hybrid pins are present but comicViewerHybridFromCode is missing.")
+        return None  # Classical-only distribution, e.g. a new fork.
+    require(re.fullmatch(r"[1-9]\d*", start) and int(start) <= MAX_CODE, "Invalid hybrid starting version code.")
+    if code < int(start):
+        return None
+    require(path.is_file() and not path.is_symlink(), "Missing tracked hybrid signing policy.")
+    policy = json.loads(path.read_text(encoding="ascii"))
+    require(isinstance(policy, dict) and set(policy) == {"classical", "pqc", "remove_rollback_from_code"},
+            "Invalid hybrid signing policy.")
+    cutoff = policy["remove_rollback_from_code"]
+    require(cutoff is None or (type(cutoff) is int and int(start) <= cutoff <= MAX_CODE),
+            "Invalid hybrid rollback cutover code.")
+    pins = {}
+    for role in HYBRID_ROLES:
+        require(isinstance(policy[role], str), f"Missing reviewed {role} SHA-256 certificate pin.")
+        pins[role] = normalize_certificate(policy[role])
+    require(len({base, *pins.values()}) == 3, "All three signing certificate pins must be distinct.")
+    return {"base": base, **pins, "rollback": cutoff is None or code < cutoff}
+
+
+def hybrid_probe(root, env, source, policy):
+    tools = Path(env["ANDROID_HOME"]) / "build-tools" / HYBRID_TOOLS
+    jar = tools / "lib/apksigner.jar"
+    require(jar.is_file() and os.access(tools / "apksigner", os.X_OK),
+            f"Install Android Build Tools {HYBRID_TOOLS} for hybrid signing and verification.")
+    java = Path(env["JAVA_HOME"]) / "bin/java" if env.get("JAVA_HOME") else "java"
+    run(root, [java, "-cp", jar, "--source", "17", root / "scripts/HybridSigningProbe.java",
+               source, policy["base"], policy["classical"], policy["pqc"], str(policy["rollback"]).lower()], env)
 
 
 def verify_published_certificate(history, expected):
@@ -256,6 +295,7 @@ class PublishedHistory:
         refs = git(root, "ls-remote", "--tags", "origin")
         self.refs = dict(line.split()[::-1] for line in refs.splitlines())
         self.records = []
+        self.assets = {}
         self.cache = root / "dist/release-cache"
         self.cache.mkdir(parents=True, exist_ok=True)
         for release in self.releases:
@@ -302,8 +342,15 @@ class PublishedHistory:
                 continue
             require(info["package"] == self.project["package"], f"Unexpected package in published {tag}.")
             require(info["version_name"] == tag[1:], f"Published APK and tag disagree for {tag}.")
+            base = certificate(root, tools, path, env)
+            policy = hybrid_policy(root, info["version_code"], base)
+            if policy:
+                require(base == expected_certificate(root, env), "Wrong legacy certificate in published hybrid APK.")
+                hybrid_probe(root, env, path, policy)
+                info["hybrid_signing"] = policy
+            self.assets[tag] = path
             info.update(tag=tag, sha256=expected_digest[7:],
-                        certificate_sha256=certificate(root, tools, path, env), prerelease=release["prerelease"])
+                        certificate_sha256=base, prerelease=release["prerelease"])
             self.records.append(info)
         require(self.records, "No published APKs for the current application ID were found.")
 
@@ -476,7 +523,7 @@ def signing_probe(root, env, keystore, alias, store_password, key_password):
     return entries
 
 
-def signing(root, env, expected, non_interactive=False, password_env=None, setup=False):
+def signing(root, env, expected, non_interactive=False, password_env=None, setup=False, hybrid=False):
     values = signing_metadata(root, env)
     path = values["COMICVIEWER_KEYSTORE_PATH"]
     if setup and not non_interactive:
@@ -496,7 +543,7 @@ def signing(root, env, expected, non_interactive=False, password_env=None, setup
         require(store_password, "--non-interactive requires COMICVIEWER_STORE_PASSWORD in the environment.")
         key_password = supplied.get("COMICVIEWER_KEY_PASSWORD") or store_password
     else:
-        store_password = hidden_password("Keystore password: ")
+        store_password = hidden_password("Original release keystore password: " if hybrid else "Keystore password: ")
         key_password = store_password
 
     # Discovery considers only private-key aliases with the independently pinned certificate.
@@ -532,6 +579,71 @@ def signing(root, env, expected, non_interactive=False, password_env=None, setup
     values["COMICVIEWER_KEY_PASSWORD"] = key_password
     print(f"Signing key verified: {values['COMICVIEWER_KEY_ALIAS']} ({expected})", flush=True)
     return values
+
+
+def signing_inputs(root, env, args, passwords, expected, policy):
+    directory = None
+    if policy:
+        directory = Path(env.get("COMICVIEWER_HYBRID_DIR") or "~/pcomics-hybrid-1").expanduser().resolve()
+        for role in HYBRID_ROLES:
+            for suffix in ("p12", "lineage"):
+                require((directory / f"{role}.{suffix}").is_file(),
+                        f"Missing {role}.{suffix} in COMICVIEWER_HYBRID_DIR or ~/pcomics-hybrid-1.")
+        hybrid_probe(root, env, directory, policy)
+    base = signing(root, env, expected, args.non_interactive, passwords, args.setup, hybrid=bool(policy))
+    signers = [(base["COMICVIEWER_KEYSTORE_PATH"], base["COMICVIEWER_KEY_ALIAS"],
+                base["COMICVIEWER_STORE_PASSWORD"], base["COMICVIEWER_KEY_PASSWORD"])]
+    if policy:
+        for role, label in (("classical", "New classical RSA"), ("pqc", "New PQC ML-DSA-65")):
+            key = f"COMICVIEWER_{role.upper()}_PASSWORD"
+            secret = passwords.get(key) if args.non_interactive else hidden_password(f"{label} keystore password: ")
+            require(secret, f"--non-interactive requires {key}.")
+            path = directory / f"{role}.p12"
+            alias = f"pcomics-{role}"
+            entries = signing_probe(root, env, path, alias, secret, secret)
+            require(entries == [{"alias": alias, "certificate_sha256": policy[role], "key_unlocked": True}],
+                    f"Wrong {role} key, alias or certificate.")
+            signers.append((path, alias, secret, secret))
+            print(f"{label} verified: {policy[role]}", flush=True)
+    if args.setup:
+        save_signing_setup(root, base)
+    return signers
+
+
+def sign_apk(root, tools, env, signers, unsigned, output):
+    hybrid = len(signers) == 3
+    require(hybrid or len(signers) == 1, "Incomplete signing configuration.")
+    signer = (tools.parent / HYBRID_TOOLS if hybrid else tools) / "apksigner"
+    command = [signer, "sign", "--alignment-preserved", "true", "--v4-signing-enabled", "false",
+               "--debuggable-apk-permitted", "false", "--out", output]
+    if hybrid:
+        command.extend(["--hybrid-min-sdk-version", "37"])
+    lines = []
+    for index, (path, alias, store_secret, key_secret) in enumerate(signers):
+        if index:
+            role = HYBRID_ROLES[index - 1]
+            command.extend(["--next-signer", "--hybrid-signer-role", role,
+                            "--signer-lineage", Path(path).with_suffix(".lineage")])
+        command.extend(["--ks", path, "--ks-key-alias", alias, "--ks-pass", "stdin",
+                        "--key-pass", "stdin", "--pass-encoding", "utf-8"])
+        lines.extend([store_secret, key_secret])
+    run(root, [*command, unsigned], env, input_text="\n".join(lines) + "\n")
+
+
+def verify_apk(root, tools, env, signed, unsigned, expected):
+    require(signed.is_file() and unsigned.is_file(), "Expected signed and rebuilt APK files.")
+    require(certificate(root, tools, signed, env) == expected, "Signing certificate mismatch.")
+    info = apk_info(root, tools, signed, env)
+    policy = hybrid_policy(root, info["version_code"], expected)
+    signer = tools / "apksigner"
+    if policy:
+        require(expected == expected_certificate(root, env), "Expected original certificate differs from pin.")
+        hybrid_probe(root, env, signed, policy)
+        signer = tools.parent / HYBRID_TOOLS / "apksigner"
+    run(root, [tools / "zipalign", "-c", "-P", "16", "4", signed], env, capture=False)
+    run(root, [sys.executable, root / "scripts/compare_apk_signatures.py", "--apksigner", signer,
+               *(["--exact"] if policy else []), signed, unsigned], env, capture=False)
+    print("Signing certificates and signature-aware rebuild comparison passed.")
 
 
 def save_signing_setup(root, values):
@@ -580,7 +692,8 @@ def finish_bundle(staging, destination):
     staging.rename(destination)
 
 
-def check_existing_bundle(destination, commit, name, code, expected):
+def check_existing_bundle(destination, commit, name, code, expected, *, candidate_tree=None):
+    require(not destination.is_symlink(), "Staging destination must not be a symbolic link.")
     if not destination.exists():
         return
     require(destination.is_dir() and not destination.is_symlink(), "Staging destination is not a regular directory.")
@@ -588,9 +701,11 @@ def check_existing_bundle(destination, commit, name, code, expected):
     require(path.is_file() and not path.is_symlink(),
             f"Existing output has no release manifest: {destination}; nothing will be overwritten.")
     manifest = json.loads(path.read_text(encoding="utf-8"))
+    # Signing/amending the Git commit can change its hash without changing the source tree.
+    source = {"tree": candidate_tree} if candidate_tree else {"commit": commit}
     require(all(manifest.get(key) == value for key, value in {
-        "commit": commit, "version_name": name, "version_code": code,
-        "certificate_sha256": expected, "publishable": expected is not None,
+        **source, "version_name": name, "version_code": code,
+        "certificate_sha256": expected, "publishable": expected is not None and not candidate_tree,
     }.items()), "Existing bundle belongs to a different source/version/certificate; nothing will be overwritten.")
     files = manifest.get("files", {})
     require(isinstance(files, dict) and files, "Existing bundle manifest has no file inventory.")
@@ -604,28 +719,32 @@ def check_existing_bundle(destination, commit, name, code, expected):
     checksum = apks[0] + ".sha256"
     require({p.name for p in destination.iterdir()} == set(files) | {"release.json", checksum},
             "Existing bundle has unexpected or missing files.")
-    require((destination / checksum).read_text(encoding="ascii") == f"{files[apks[0]]}  {apks[0]}\n",
+    require(not (destination / checksum).is_symlink() and (destination / checksum).read_text(encoding="ascii") == f"{files[apks[0]]}  {apks[0]}\n",
             "Existing bundle checksum was modified.")
+    return destination / apks[0]
 
 
 def prepare(root, args):
     env = os.environ.copy()
     password_env = {key: env.pop(key) for key in PASSWORD_ENV if key in env}
+    if args.verify_apk:
+        signed, unsigned, expected = args.verify_apk
+        require(env.get("ANDROID_HOME"), "Set ANDROID_HOME.")
+        tools = Path(env["ANDROID_HOME"]) / "build-tools" / BUILD_TOOLS
+        verify_apk(root, tools, env, Path(signed).resolve(), Path(unsigned).resolve(), normalize_certificate(expected))
+        return
+    name, code = read_version(root)
     if args.setup:
         toolchain(root, env)
         expected = expected_certificate(root, env)
-        values = signing(root, env, expected, non_interactive=args.non_interactive,
-                         password_env=password_env, setup=True)
-        save_signing_setup(root, values)
-        values.clear()
+        signing_inputs(root, env, args, password_env, expected, hybrid_policy(root, code, expected))
         return
-    name, code = read_version(root)
     project = project_settings(root)
     commit = clean_commit(root)
     tools, tool_info = toolchain(root, env)
     history = None
     rebuilding = False
-    expected = None
+    expected = policy = None
     if not args.development:
         history = PublishedHistory(root, tools, env, project)
         if args.bump:
@@ -636,18 +755,49 @@ def prepare(root, args):
         expected = expected_certificate(root, env)
         verify_published_certificate(history, expected)
         run(root, [sys.executable, root / "scripts/compare_apk_signatures.py", "--check"], env, capture=False)
-        remote_source(root, f"v{name}", commit, project["branch"])
+        policy = hybrid_policy(root, code, expected)
+        if policy:
+            tool_info["signing_build_tools"] = HYBRID_TOOLS
+        if args.candidate:
+            require(not rebuilding, "This version is already published. Use public rebuild verification.")
+        else:
+            remote_source(root, f"v{name}", commit, project["branch"])
     notes = validate_notes(root, name, code, project)
     clean_commit(root, commit)
     dist = root / "dist"
     basename = f"{project['artifact_prefix']}-v{name}"
-    destination = dist / (f"development-v{name}-{commit[:12]}" if args.development else f"obtainium-v{name}")
-    check_existing_bundle(destination, commit, name, code, expected)
-    if not args.development:
-        signing_values = signing(root, env, expected, non_interactive=args.non_interactive, password_env=password_env)
+    tree = git(root, "rev-parse", "HEAD^{tree}")
+    trial = dist / f"candidate-v{name}"
+    public = dist / f"obtainium-v{name}"
+    if args.development:
+        destination = dist / f"development-v{name}-{commit[:12]}"
+        check_existing_bundle(destination, commit, name, code, None)
+        mode = "unsigned development"
+    else:
+        destination = trial if args.candidate else public
+        mode = "signed test candidate" if args.candidate else "public release"
+        prior = check_existing_bundle(public, commit, name, code, expected)
+        tested = check_existing_bundle(trial, commit, name, code, expected, candidate_tree=tree)
+        if prior and tested:
+            require(digest(prior) == digest(tested), "Candidate and public APKs differ.")
+        reuse = prior or tested
+        if rebuilding:
+            published = next(r for r in history.records if r["version_name"] == name)
+            if reuse:
+                require(digest(reuse) == published["sha256"], "Local and published APKs differ.")
+            reuse = history.assets[published["tag"]]
+        if reuse:
+            if policy:
+                hybrid_probe(root, env, reuse, policy)
+            require(certificate(root, tools, reuse, env) == expected, "Wrong certificate in saved APK.")
+            reuse_digest = digest(reuse)
+            print(f"Reusing signed APK {reuse_digest}. The full run checks the independent rebuild.")
+        else:
+            signers = signing_inputs(root, env, args, password_env, expected, policy)
+    password_env.clear()
     if args.check:
         print(f"Preflight passed: v{name}, code {code}, commit {commit}, "
-              + ("unsigned development verification" if args.development else "public release"))
+              + mode)
         return
 
     dist.mkdir(exist_ok=True)
@@ -689,22 +839,21 @@ def prepare(root, args):
             apk = staging / (f"{basename}-development-unsigned.apk" if args.development else f"{basename}.apk")
             if args.development:
                 shutil.copyfile(candidate, apk)
+                run(root, [tools / "zipalign", "-c", "-P", "16", "4", apk], env, capture=False)
             else:
-                run(root, [tools / "apksigner", "sign", "--alignment-preserved", "true",
-                           "--v4-signing-enabled", "false", "--debuggable-apk-permitted", "false",
-                           "--ks", signing_values["COMICVIEWER_KEYSTORE_PATH"],
-                           "--ks-key-alias", signing_values["COMICVIEWER_KEY_ALIAS"],
-                           "--ks-pass", "stdin", "--key-pass", "stdin", "--pass-encoding", "utf-8",
-                           "--out", apk, candidate], env, capture=False,
-                    input_text=signing_values["COMICVIEWER_STORE_PASSWORD"] + "\n"
-                    + signing_values["COMICVIEWER_KEY_PASSWORD"] + "\n")
-                signing_values.clear()
-                run(root, [root / "scripts/verify-release-apk.sh", apk, unsigned, expected], env, capture=False)
+                clean_commit(root, commit)
+                if reuse:
+                    shutil.copyfile(reuse, apk)
+                    require(digest(apk) == reuse_digest, "Saved APK changed during preparation.")
+                else:
+                    sign_apk(root, tools, env, signers, candidate, apk)
+                    signers.clear()
+                require(apk_info(root, tools, apk, env) == info, "Signed APK identity differs from unsigned build.")
+                verify_apk(root, tools, env, apk, unsigned, expected)
                 if rebuilding:
                     prior = [r for r in history.records if r["version_name"] == name]
                     require(all(digest(apk) == r["sha256"] for r in prior),
                             "Rebuilt APK differs from the already published APK; bump the version.")
-            run(root, [tools / "zipalign", "-c", "-P", "16", "4", apk], env, capture=False)
             shutil.copyfile(notes, staging / "release-notes.md")
             for locale in ("en-US", "fi-FI"):
                 shutil.copyfile(root / f"fastlane/metadata/android/{locale}/changelogs/{code}.txt",
@@ -723,41 +872,53 @@ def prepare(root, args):
                     require(all(digest(apk) == r["sha256"] for r in history.records
                                 if r["version_name"] == name),
                             "Published APK changed during preparation; nothing was staged.")
-                remote_source(root, f"v{name}", commit, project["branch"])
+                if not args.candidate:
+                    remote_source(root, f"v{name}", commit, project["branch"])
             baseline = [r for r in history.records if r["version_name"] != name] if history else []
-            manifest = {"schema": 1, "publishable": not args.development, "tag": None if args.development else f"v{name}",
+            publishable = not (args.development or args.candidate)
+            manifest = {"schema": 1, "publishable": publishable, "tag": f"v{name}" if publishable else None,
                         "commit": commit, "package": project["package"], "version_name": name, "version_code": code,
                         "certificate_sha256": expected, "unsigned_sha256": digest(unsigned), "toolchain": tool_info,
                         "checks": checks, "published_baseline": baseline,
                         "files": {p.name: digest(p) for p in sorted(staging.iterdir())}}
+            if policy:
+                manifest["hybrid_signing"] = policy
+                checks["hybrid_verification"] = "passed"
+                checks["exact_signature_transfer"] = "passed"
+            manifest["tree"] = tree
             (staging / "release.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             checksum = staging / f"{apk.name}.sha256"
             checksum.write_text(f"{digest(apk)}  {apk.name}\n", encoding="ascii")
             finish_bundle(staging, destination)
     finally:
         lock.rmdir()
-    print(f"Prepared {'unsigned development bundle' if args.development else 'verified release bundle'}: {destination}")
-    if not args.development:
+    print(f"Prepared {mode} bundle: {destination}")
+    if publishable:
         command = ["gh", "release", "create", f"v{name}", str(destination / apk.name), str(destination / checksum.name),
                    str(destination / "release.json"), "--repo", history.repo, "--verify-tag", "--title", f"v{name}",
                    "--notes-file", str(destination / "release-notes.md")]
         if rebuilding:
             print("This exact version is already published. Verified the rebuild; no publication command needed.")
         else:
+            if policy:
+                command.append("--prerelease")
             print("After device testing and reviewing the bundle, publish manually with:\n  " + shlex.join(command))
 
 
 def main(argv=None, root=None):
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group()
-    action.add_argument("--setup", action="store_true", help="Verify the signing key and save only its path and alias locally.")
+    action.add_argument("--setup", action="store_true", help="Verify signers and save only the original path and alias locally.")
     action.add_argument("--check", action="store_true", help="Run preflight only; do not build, sign, or stage.")
     action.add_argument("--bump", choices=("patch", "minor", "major"), help="Explicitly update the version and create TODO release notes.")
-    parser.add_argument("--development", action="store_true", help="Verify locally into a separate unsigned, non-publishable bundle; no GitHub access.")
+    action.add_argument("--verify-apk", nargs=3, metavar=("SIGNED", "REBUILT", "CERT"), help=argparse.SUPPRESS)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--candidate", action="store_true", help="Sign and verify for direct testing before push or tag.")
+    mode.add_argument("--development", action="store_true", help="Verify locally into a separate unsigned, non-publishable bundle; no GitHub access.")
     parser.add_argument("--non-interactive", action="store_true", help="Read signing passwords from environment variables instead of hidden terminal prompts.")
     args = parser.parse_args(argv)
-    if (args.bump or args.setup) and args.development:
-        parser.error("--development cannot be combined with --bump or --setup")
+    if (args.bump or args.setup or args.verify_apk) and (args.development or args.candidate):
+        parser.error("Choose a build mode only for preparation or --check.")
     root = (root or Path(__file__).resolve().parent.parent).resolve()
     try:
         prepare(root, args)

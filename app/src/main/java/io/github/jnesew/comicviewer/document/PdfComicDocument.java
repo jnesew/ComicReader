@@ -17,13 +17,8 @@ import io.github.jnesew.comicviewer.util.InputLimits.LimitExceededException;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.ArrayList;
-import java.util.AbstractList;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** Seekable PDF session backed only by Android's platform PdfRenderer. */
 public final class PdfComicDocument implements ComicDocument {
@@ -38,10 +33,7 @@ public final class PdfComicDocument implements ComicDocument {
     private final ParcelFileDescriptor descriptor;
     private final PdfRenderer renderer;
     private final File cachedDocument;
-    private final AtomicReferenceArray<PageInfo> pageInfo;
-    private final boolean[] indexed;
-    private final List<PageInfo> pagesView;
-    private volatile int indexedPages;
+    private final DocumentPageIndex pageIndex;
     private volatile boolean indexComplete;
     private volatile boolean closed;
 
@@ -51,9 +43,7 @@ public final class PdfComicDocument implements ComicDocument {
             ParcelFileDescriptor descriptor,
             PdfRenderer renderer,
             File cachedDocument,
-            List<PageInfo> initialPages,
-            boolean[] indexed,
-            int indexedPages,
+            DocumentPageIndex pageIndex,
             boolean indexComplete) {
         this.uri = uri;
         this.key = uri.toString();
@@ -63,24 +53,8 @@ public final class PdfComicDocument implements ComicDocument {
         this.descriptor = descriptor;
         this.renderer = renderer;
         this.cachedDocument = cachedDocument;
-        this.pageInfo = new AtomicReferenceArray<>(initialPages.size());
-        for (int index = 0; index < initialPages.size(); index++) {
-            this.pageInfo.set(index, initialPages.get(index));
-        }
-        this.indexed = indexed;
-        this.indexedPages = indexedPages;
+        this.pageIndex = pageIndex;
         this.indexComplete = indexComplete;
-        this.pagesView = Collections.unmodifiableList(new AbstractList<>() {
-            @Override
-            public PageInfo get(int index) {
-                return PdfComicDocument.this.pageInfo.get(index);
-            }
-
-            @Override
-            public int size() {
-                return PdfComicDocument.this.pageInfo.length();
-            }
-        });
     }
 
     public static PdfComicDocument open(
@@ -149,26 +123,18 @@ public final class PdfComicDocument implements ComicDocument {
             boolean cacheValid = fingerprintMatches(
                     document, cachedDocumentSize, cachedDocumentModified) &&
                     cachedIndexMatches(cachedPages, pageCount);
-            ArrayList<PageInfo> initial = new ArrayList<>(pageCount);
-            boolean[] indexed = new boolean[pageCount];
-            int indexedCount;
+            DocumentPageIndex pageIndex;
             if (cacheValid) {
-                initial.addAll(cachedPages);
-                Arrays.fill(indexed, true);
-                indexedCount = pageCount;
+                pageIndex = DocumentPageIndex.cached(cachedPages);
             } else {
                 int target = clamp(preferredPage, 0, pageCount - 1);
                 PageInfo targetInfo = pageInfo(renderer, target);
-                for (int index = 0; index < pageCount; index++) {
-                    initial.add(new PageInfo(pageName(index), targetInfo.width, targetInfo.height));
-                }
-                initial.set(target, targetInfo);
-                indexed[target] = true;
-                indexedCount = 1;
+                pageIndex = DocumentPageIndex.provisional(pageCount, target, targetInfo,
+                        i -> new PageInfo(pageName(i), targetInfo.width, targetInfo.height));
             }
             update(callback, context.getString(R.string.reader_ready));
             return new PdfComicDocument(uri, document, descriptor, renderer, cachedDocument,
-                    initial, indexed, indexedCount, cacheValid);
+                    pageIndex, cacheValid);
         } catch (SecurityException exception) {
             closeQuietly(renderer, descriptor);
             deleteQuietly(cachedDocument);
@@ -202,23 +168,16 @@ public final class PdfComicDocument implements ComicDocument {
             if (Thread.currentThread().isInterrupted() || callback.isCancelled()) return;
             synchronized (this) {
                 ensureOpen();
-                if (!indexed[index]) {
+                if (!pageIndex.indexed(index)) {
                     try {
-                        pageInfo.set(index, pageInfo(renderer, index));
-                        indexed[index] = true;
-                        indexedPages++;
+                        pageIndex.publish(index, pageInfo(renderer, index));
                     } catch (IOException exception) {
                         if (Thread.currentThread().isInterrupted() || callback.isCancelled() || closed) return;
                         if (failure == null) failure = exception;
                     }
                 }
             }
-            if (index == 0 || index % 12 == 0 || index == count() - 1) {
-                update(progress, context.getString(
-                        R.string.reader_reading_page_information, index + 1, count()));
-                callback.onProgress(indexedPages, count());
-                callback.onPagesUpdated();
-            }
+            pageIndex.reportProgress(index, context, progress, callback);
         }
         if (Thread.currentThread().isInterrupted() || callback.isCancelled()) return;
         if (failure != null) throw failure;
@@ -253,12 +212,12 @@ public final class PdfComicDocument implements ComicDocument {
 
     @Override
     public int count() {
-        return pageInfo.length();
+        return pageIndex.size();
     }
 
     @Override
     public int indexedPages() {
-        return indexedPages;
+        return pageIndex.indexedCount();
     }
 
     @Override
@@ -273,19 +232,17 @@ public final class PdfComicDocument implements ComicDocument {
 
     @Override
     public List<PageInfo> pages() {
-        return pagesView;
+        return pageIndex.view();
     }
 
     @Override
     public List<PageInfo> snapshotPages() {
-        ArrayList<PageInfo> result = new ArrayList<>(count());
-        for (int index = 0; index < count(); index++) result.add(pageInfo.get(index));
-        return result;
+        return pageIndex.snapshot();
     }
 
     @Override
     public PageInfo page(int index) {
-        return pageInfo.get(index);
+        return pageIndex.get(index);
     }
 
     @Override

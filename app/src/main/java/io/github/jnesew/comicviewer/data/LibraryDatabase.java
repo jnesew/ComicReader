@@ -10,6 +10,8 @@ import io.github.jnesew.comicviewer.util.ImageFolderPageMap;
 import io.github.jnesew.comicviewer.document.ImageFolderDocument;
 import io.github.jnesew.comicviewer.model.PageInfo;
 import io.github.jnesew.comicviewer.model.ComicMetadata;
+import io.github.jnesew.comicviewer.model.OpeningZoomPolicy;
+import io.github.jnesew.comicviewer.model.ReaderDefaults;
 import io.github.jnesew.comicviewer.model.ReadingDirection;
 import io.github.jnesew.comicviewer.model.ReadingProgress;
 import io.github.jnesew.comicviewer.util.InputLimits;
@@ -47,11 +49,13 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
     public static final int METADATA_FAILED = -1;
 
     private static final String NAME = "comicviewer.sqlite3";
-    private static final int VERSION = 13;
+    private static final int VERSION = 15;
     private static final int MAX_PUBLICATION_JSON_CHARS = 128 * 1024;
     private static final String PROGRESS_WITH_SERIES =
             "SELECT p.*, COALESCE(s.name, '') AS series_title, " +
-                    "COALESCE(s.favorite, 0) AS series_favorite FROM progress p " +
+                    "COALESCE(s.favorite, 0) AS series_favorite, " +
+                    "COALESCE(s.default_layout, '') AS series_layout, " +
+                    "COALESCE(s.default_zoom, '') AS series_zoom FROM progress p " +
                     "LEFT JOIN series s ON s.id = p.series_id";
 
     // Only accessed while holding a database write transaction. This in-memory generation
@@ -221,6 +225,13 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
             createPublicationTable(db);
             // Refresh legacy publication hints on the existing bounded library worker.
             db.execSQL("UPDATE progress SET metadata_state=0");
+        }
+        // Earlier schemas create the current series table during this upgrade.
+        if (oldVersion >= 4 && oldVersion < 14) {
+            db.execSQL("ALTER TABLE series ADD COLUMN default_layout TEXT NOT NULL DEFAULT ''");
+        }
+        if (oldVersion >= 4 && oldVersion < 15) {
+            db.execSQL("ALTER TABLE series ADD COLUMN default_zoom TEXT NOT NULL DEFAULT ''");
         }
         createIndexes(db);
     }
@@ -929,9 +940,39 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
 
     public void setReadingMode(String uri, String mode, boolean overridden) {
         ContentValues values = new ContentValues();
-        values.put("reading_mode", io.github.jnesew.comicviewer.model.ReaderDefaults.normalizeLayout(mode));
+        values.put("reading_mode", ReaderDefaults.normalizeLayout(mode));
         values.put("reading_mode_override", overridden ? 1 : 0);
         getWritableDatabase().update("progress", values, "uri=?", new String[]{uri});
+    }
+
+    /** A stale menu must not change the default of a series the issue has since left. */
+    public boolean setSeriesZoom(String uri, long seriesId, String zoom) {
+        if (seriesId <= 0L || !OpeningZoomPolicy.normalizeGlobalDefault(zoom).equals(zoom)) return false;
+        ContentValues values = new ContentValues();
+        values.put("default_zoom", zoom);
+        return getWritableDatabase().update("series", values,
+                "id=? AND id=(SELECT series_id FROM progress WHERE uri=?)",
+                new String[]{Long.toString(seriesId), uri}) == 1;
+    }
+
+    /** Apply the series choice to the current issue without touching other issue overrides. */
+    public boolean setSeriesLayout(String uri, long seriesId, String layout) {
+        if (seriesId <= 0L) return false;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            String id = Long.toString(seriesId);
+            ContentValues series = new ContentValues();
+            series.put("default_layout", layout.isEmpty() ? "" : ReaderDefaults.normalizeLayout(layout));
+            if (db.update("series", series, "id=?", new String[]{id}) != 1) return false;
+            ContentValues issue = new ContentValues();
+            issue.put("reading_mode_override", 0);
+            if (db.update("progress", issue, "uri=? AND series_id=?", new String[]{uri, id}) != 1) return false;
+            db.setTransactionSuccessful();
+            return true;
+        } finally {
+            db.endTransaction();
+        }
     }
 
     /** Independent of page saves: a stale reader snapshot cannot undo a read decision. */
@@ -1677,6 +1718,8 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
                 "stable_key TEXT NOT NULL UNIQUE," +
                 "name TEXT NOT NULL," +
                 "origin TEXT NOT NULL," +
+                "default_layout TEXT NOT NULL DEFAULT ''," +
+                "default_zoom TEXT NOT NULL DEFAULT ''," +
                 "favorite INTEGER NOT NULL DEFAULT 0," +
                 "updated_at INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS scanned_files (" +
@@ -1895,6 +1938,8 @@ public final class LibraryDatabase extends SQLiteOpenHelper {
         result.available = integer(cursor, "available") != 0;
         result.seriesId = longValue(cursor, "series_id");
         result.seriesTitle = string(cursor, "series_title");
+        result.seriesLayout = string(cursor, "series_layout");
+        result.seriesZoom = string(cursor, "series_zoom");
         result.seriesFavorite = integer(cursor, "series_favorite") != 0;
         result.seriesNumber = string(cursor, "series_number");
         result.seriesOverride = integer(cursor, "series_override");

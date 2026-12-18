@@ -130,7 +130,7 @@ Preserve these rules when changing the affected paths:
   for targeted updates. Schema changes require an explicit feature need and migration.
 - Database delegate extraction (the historical R5 follow-up) still requires the real
   connected Android baseline before extraction and the identical suite afterward.
-  The current schema is 13; older plans describing schemas 8, 10, 11, or 12 are historical context.
+  The current schema is 15. Older plans describing earlier schemas are historical context.
 - Preserve shared visible-frame budgeting and the common speculative cache ceiling.
   Do not change memory limits, prefetch distance, zoom limits, or decoder concurrency
   incidentally. Keep pressure trimming/cooldown, background suspension, and cached raster

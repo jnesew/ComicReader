@@ -19,14 +19,12 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
-import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** One explicitly selected SAF directory, with a fixed, nonrecursive page manifest per session. */
 public final class ImageFolderDocument implements ComicDocument {
@@ -37,10 +35,7 @@ public final class ImageFolderDocument implements ComicDocument {
     private final String title;
     private final List<Entry> entries;
     private final ComicMetadata metadata;
-    private final AtomicReferenceArray<PageInfo> info;
-    private final boolean[] indexed;
-    private final List<PageInfo> pages;
-    private volatile int indexedPages;
+    private final DocumentPageIndex pageIndex;
     private volatile boolean closed;
 
     private ImageFolderDocument(Context context, Uri uri, String title, List<Entry> entries,
@@ -51,20 +46,10 @@ public final class ImageFolderDocument implements ComicDocument {
         this.title = metadata.title.isEmpty() ? title : metadata.title;
         this.entries = Collections.unmodifiableList(new ArrayList<>(entries));
         this.metadata = metadata;
-        info = new AtomicReferenceArray<>(entries.size());
-        indexed = new boolean[entries.size()];
         int target = Math.max(0, Math.min(preferredPage, entries.size() - 1));
         PageInfo first = decodeInfo(target);
-        for (int page = 0; page < entries.size(); page++) {
-            info.set(page, new PageInfo(entries.get(page).uri.toString(), first.width, first.height, false));
-        }
-        info.set(target, first);
-        indexed[target] = true;
-        indexedPages = 1;
-        pages = Collections.unmodifiableList(new AbstractList<>() {
-            @Override public PageInfo get(int page) { return info.get(page); }
-            @Override public int size() { return info.length(); }
-        });
+        pageIndex = DocumentPageIndex.provisional(entries.size(), target, first,
+                i -> new PageInfo(entries.get(i).uri.toString(), first.width, first.height, false));
     }
 
     public static Uri directoryUri(Uri tree) {
@@ -154,36 +139,29 @@ public final class ImageFolderDocument implements ComicDocument {
     @Override public long documentSize() { return -1L; }
     @Override public long documentModified() { return -1L; }
     @Override public int count() { return entries.size(); }
-    @Override public int indexedPages() { return indexedPages; }
-    @Override public boolean isIndexComplete() { return indexedPages == count(); }
+    @Override public int indexedPages() { return pageIndex.indexedCount(); }
+    @Override public boolean isIndexComplete() { return indexedPages() == count(); }
     @Override public boolean suggestedRightToLeft() { return metadata.manga == ComicMetadata.Manga.RIGHT_TO_LEFT; }
     @Override public SeriesMetadata seriesMetadata() { return metadata.series; }
     @Override public ComicMetadata metadata() { return metadata; }
-    @Override public List<PageInfo> pages() { return pages; }
-    @Override public List<PageInfo> snapshotPages() { return new ArrayList<>(pages); }
-    @Override public PageInfo page(int index) { return info.get(index); }
+    @Override public List<PageInfo> pages() { return pageIndex.view(); }
+    @Override public List<PageInfo> snapshotPages() { return pageIndex.snapshot(); }
+    @Override public PageInfo page(int index) { return pageIndex.get(index); }
 
     @Override public void buildPageIndex(Context context, ProgressCallback progress, IndexCallback callback)
             throws IOException {
         IOException failure = null;
         for (int page = 0; page < count(); page++) {
             if (closed || Thread.currentThread().isInterrupted() || callback.isCancelled()) return;
-            if (!indexed[page]) {
+            if (!pageIndex.indexed(page)) {
                 try {
-                    info.set(page, decodeInfo(page));
-                    indexed[page] = true;
-                    indexedPages++;
+                    pageIndex.publish(page, decodeInfo(page));
                 } catch (IOException error) {
                     if (closed || Thread.currentThread().isInterrupted() || callback.isCancelled()) return;
                     if (failure == null) failure = error;
                 }
             }
-            if (page % 12 == 0 || page == count() - 1) {
-                if (progress != null) progress.update(context.getString(
-                        R.string.reader_reading_page_information, page + 1, count()));
-                callback.onProgress(indexedPages, count());
-                callback.onPagesUpdated();
-            }
+            pageIndex.reportProgress(page, context, progress, callback);
         }
         if (!closed && !Thread.currentThread().isInterrupted() && !callback.isCancelled()) {
             if (failure != null) throw failure;

@@ -148,6 +148,52 @@ public final class RenderingRecoveryTests {
         check(cache.pixelBytes() == 0, "Retiring detail leaked its reservation");
     }
 
+    public static void stationaryDetailMakesProgress(Instrumentation instrumentation) {
+        // Six 1 MiB detail tiles fit. Four coarse tiles straddle the two grid boundaries.
+        RenderCoordinator cache = new RenderCoordinator(256L << 20, BufferingPolicy.STANDARD,
+                () -> true, () -> 0);
+        AtomicInteger calls = new AtomicInteger();
+        Document document = new Document(List.of(new PageInfo("page", 4096, 4096))) {
+            @Override public Bitmap renderTile(int page, Rect source, float scale) throws IOException {
+                calls.incrementAndGet();
+                SystemClock.sleep(15); // Allow a draw between publications.
+                return super.renderTile(page, source, scale);
+            }
+        };
+        try (Fixture f = new Fixture(instrumentation, document, cache, 8 * 1024)) {
+            f.show(List.of(new TileRenderer.PageRequest(0, new RectF(-1792, -1536, 2304, 2560),
+                    new RectF(0, 0, 512, 1100))));
+            RenderCoordinator.VisibleTiles resident = cache.visibleTiles(f.renderer, 8 * 1024);
+            waitFor(() -> calls.get() > 14 || resident.snapshot().keySet().stream()
+                    .filter(key -> key.renderScale() == 1f).count() == 6, "Detail never settled");
+            check(calls.get() <= 10, "Coarse work displaced detail repeatedly");
+        }
+    }
+
+    public static void failedDetailStopsInvalidating(Instrumentation instrumentation) {
+        AtomicInteger failures = new AtomicInteger();
+        Document document = new Document(List.of(new PageInfo("page", 1536, 1536))) {
+            @Override public Bitmap renderTile(int page, Rect source, float scale) throws IOException {
+                if (scale == 1f && source.left == 0 && source.top == 0) {
+                    failures.incrementAndGet();
+                    throw new IOException("Permanent detail failure");
+                }
+                return super.renderTile(page, source, scale);
+            }
+        };
+        try (Fixture f = new Fixture(instrumentation, document, null, 32 * 1024)) {
+            f.show(List.of(new TileRenderer.PageRequest(0, new RectF(0, 0, 1536, 1536),
+                    new RectF(0, 0, 1080, 1080))));
+            waitFor(() -> failures.get() == 3, "Missing bounded retries");
+            f.awaitWhite();
+            f.main(() -> f.draw(f.latest));
+            int before = f.invalidations.get();
+            f.main(() -> { });
+            f.main(() -> { });
+            check(f.invalidations.get() == before, "Resident fallback triggered another idle draw");
+        }
+    }
+
     public static void extractedPagesSurviveDecoderEviction(Instrumentation instrumentation) {
         AtomicInteger extractions = new AtomicInteger();
         List<PageInfo> pages = new ArrayList<>();
@@ -466,16 +512,58 @@ public final class RenderingRecoveryTests {
         AtomicReference<Bitmap> result = new AtomicReference<>();
         CountDownLatch delivered = new CountDownLatch(1);
         try (PagePreviewLoader loader = new PagePreviewLoader(document, instrumentation.getTargetContext().getCacheDir(),
-                32, 32, new PagePreviewLoader.Callback() {
-                    @Override public void onPreviewReady(int index, Bitmap bitmap) { result.set(bitmap); delivered.countDown(); }
-                    @Override public void onPreviewUnavailable(int index) { delivered.countDown(); }
-                })) {
-            instrumentation.runOnMainSync(() -> loader.request(0));
+                32, 32)) {
+            PagePreviewLoader.Callback callback = new PagePreviewLoader.Callback() {
+                @Override public void onPreviewReady(int index, Bitmap bitmap) { result.set(bitmap); delivered.countDown(); }
+                @Override public void onPreviewUnavailable(int index) { delivered.countDown(); }
+            };
+            instrumentation.runOnMainSync(() -> loader.request(0, false, callback));
             await(delivered, "Raster preview did not complete");
             Bitmap preview = result.get();
             check(preview != null && preview.getWidth() == 32 && preview.getHeight() == 16 &&
                     preview.getPixel(16, 8) == Color.BLUE, "Raster preview lost image, size or aspect");
             check(opens.get() == 1, "Raster preview must use a single provider read");
+            CountDownLatch enlarged = new CountDownLatch(1);
+            instrumentation.runOnMainSync(() -> loader.request(0, true, new PagePreviewLoader.Callback() {
+                @Override public void onPreviewReady(int index, Bitmap bitmap) { result.set(bitmap); enlarged.countDown(); }
+                @Override public void onPreviewUnavailable(int index) { enlarged.countDown(); }
+            }));
+            await(enlarged, "Enlarged preview did not complete");
+            check(result.get().getWidth() == 96 && result.get().getHeight() == 48 &&
+                    loader.cached(0, false) == preview && loader.cached(0, true) == result.get(),
+                    "An enlarged request must not reuse or displace the small preview");
+            instrumentation.runOnMainSync(loader::trimMemory);
+            check(loader.cached(0, false) == null && loader.cached(0, true) == null,
+                    "Trimming must clear both preview sizes");
+        }
+    }
+
+    public static void tallStripPreview(Instrumentation instrumentation) {
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        Bitmap strip = Bitmap.createBitmap(100, 1600, Bitmap.Config.ARGB_8888);
+        try {
+            strip.eraseColor(Color.BLUE);
+            android.graphics.Paint paint = new android.graphics.Paint();
+            paint.setColor(Color.RED);
+            new android.graphics.Canvas(strip).drawRect(0, 0, 100, 200, paint);
+            check(strip.compress(Bitmap.CompressFormat.PNG, 100, encoded), "PNG encode failed");
+        } finally { strip.recycle(); }
+        Document document = new Document(List.of(new PageInfo("strip", 100, 1600))) {
+            @Override public boolean supportsRenderedTiles() { return false; }
+            @Override public InputStream openPage(int index) { return new ByteArrayInputStream(encoded.toByteArray()); }
+        };
+        AtomicReference<Bitmap> result = new AtomicReference<>();
+        CountDownLatch delivered = new CountDownLatch(1);
+        try (PagePreviewLoader loader = new PagePreviewLoader(document,
+                instrumentation.getTargetContext().getCacheDir(), 50, 80)) {
+            loader.request(0, true, new PagePreviewLoader.Callback() {
+                @Override public void onPreviewReady(int index, Bitmap bitmap) { result.set(bitmap); delivered.countDown(); }
+                @Override public void onPreviewUnavailable(int index) { delivered.countDown(); }
+            });
+            await(delivered, "Strip preview did not complete");
+            Bitmap image = result.get();
+            check(image != null && image.getWidth() == 100 && image.getHeight() == 200 &&
+                    image.getPixel(50, 180) == Color.RED, "Strip preview lost the upper region or resolution");
         }
     }
 
@@ -494,15 +582,16 @@ public final class RenderingRecoveryTests {
             }
         };
         try (PagePreviewLoader loader = new PagePreviewLoader(document, instrumentation.getTargetContext().getCacheDir(),
-                32, 32, new PagePreviewLoader.Callback() {
-            @Override public void onPreviewReady(int page, Bitmap bitmap) { deliveries.incrementAndGet(); delivered.countDown(); }
-            @Override public void onPreviewUnavailable(int page) { throw new AssertionError("Unexpected preview error"); }
-        })) {
-            instrumentation.runOnMainSync(() -> loader.request(0)); await(started, "Preview did not start");
+                32, 32)) {
+            PagePreviewLoader.Callback callback = new PagePreviewLoader.Callback() {
+                @Override public void onPreviewReady(int page, Bitmap bitmap) { deliveries.incrementAndGet(); delivered.countDown(); }
+                @Override public void onPreviewUnavailable(int page) { throw new AssertionError("Unexpected preview error"); }
+            };
+            instrumentation.runOnMainSync(() -> loader.request(0, true, callback)); await(started, "Preview did not start");
             instrumentation.runOnMainSync(loader::trimMemory); release.countDown();
             waitFor(() -> first.get() != null && first.get().isRecycled(), "Trimmed preview pixels were not released");
             check(deliveries.get() == 0, "Trimmed preview reached its old callback");
-            instrumentation.runOnMainSync(() -> loader.request(0)); await(delivered, "New preview did not complete");
+            instrumentation.runOnMainSync(() -> loader.request(0, false, callback)); await(delivered, "New preview did not complete");
             check(calls.get() == 2 && deliveries.get() == 1, "Trimmed preview was cached or delivered again");
         } finally { release.countDown(); }
     }
@@ -559,6 +648,35 @@ public final class RenderingRecoveryTests {
                 f.renderer.prefetchPages(moved, 77, 1);
             });
             waitFor(() -> cache.contains(f.renderer, new TileKey(0, 1, .5f, 0, 0, 1024, 1024)), "Reused plan ignored corrected dimensions");
+        }
+    }
+
+    public static void mixedFramePrefetchMatchesVisibleBudget(Instrumentation instrumentation) {
+        RenderCoordinator cache = new RenderCoordinator(256L << 20, BufferingPolicy.HIGH,
+                () -> true, () -> 0);
+        Document raster = new Document(List.of(new PageInfo("page.png", 400, 4000))) {
+            @Override public boolean supportsRenderedTiles() { return false; }
+            @Override public void extractPage(int page, File destination) throws IOException {
+                copyAsset(instrumentation, "page.png", destination);
+            }
+        };
+        Document rendered = new Document(List.of(new PageInfo("pdf", 1024, 1024)));
+        try (Fixture a = new Fixture(instrumentation, raster, cache, 8 * 1024);
+             Fixture b = new Fixture(instrumentation, rendered, cache, 8 * 1024)) {
+            var strip = List.of(new TileRenderer.PageRequest(0, new RectF(0, 0, 400, 4000),
+                    new RectF(0, 0, 400, 2048)));
+            RectF page = new RectF(0, 0, 1024, 1024);
+            var pdf = List.of(new TileRenderer.PageRequest(0, page, page));
+            var both = new java.util.LinkedHashMap<TileRenderer, List<TileRenderer.PageRequest>>();
+            both.put(a.renderer, strip);
+            both.put(b.renderer, pdf);
+            // The raster band uses 3.52 MiB. A 4 MiB PDF must reduce under the shared 6 MiB budget.
+            a.main(() -> TileRenderer.prefetchFrames(both, 42, 4, null));
+            waitFor(() -> cache.contains(b.renderer, new TileKey(0, 1, .5f, 0, 0, 1024, 1024)),
+                    "Mixed prediction prepared the PDF at the wrong level");
+            b.main(() -> b.renderer.prefetchPages(pdf, 42, 4));
+            waitFor(() -> cache.contains(b.renderer, new TileKey(0, 1, 1f, 0, 0, 1024, 1024)),
+                    "Leaving a mixed frame reused the old scale");
         }
     }
 
@@ -702,6 +820,7 @@ public final class RenderingRecoveryTests {
         final Instrumentation instrumentation;
         final Bitmap output = Bitmap.createBitmap(512, 1024, Bitmap.Config.ARGB_8888);
         final TileRenderer renderer;
+        final AtomicInteger invalidations = new AtomicInteger();
         List<TileRenderer.PageRequest> latest = List.of();
         Fixture(Instrumentation instrumentation, ComicDocument document, RenderCoordinator cache) {
             this(instrumentation, document, cache, 4 * 1024);
@@ -709,7 +828,7 @@ public final class RenderingRecoveryTests {
         Fixture(Instrumentation instrumentation, ComicDocument document, RenderCoordinator cache, int cacheKb) {
             this.instrumentation = instrumentation;
             renderer = new TileRenderer(instrumentation.getTargetContext(), document,
-                    () -> draw(latest), message -> { }, cache, cacheKb);
+                    () -> { invalidations.incrementAndGet(); draw(latest); }, message -> { }, cache, cacheKb);
         }
         void main(Runnable action) { instrumentation.runOnMainSync(action); }
         void show(List<TileRenderer.PageRequest> requests) { main(() -> draw(requests)); }

@@ -11,7 +11,6 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 import java.util.function.BooleanSupplier;
-import java.util.function.LongPredicate;
 
 /** Session-wide pixel accounting, tile retention, optional-work admission and scheduling. */
 public final class RenderCoordinator {
@@ -21,11 +20,15 @@ public final class RenderCoordinator {
     private long visibleBytes;
     private long decodingBytes;
     private final long heapBytes;
-    private final BooleanSupplier memoryAvailable;
-    private LongPredicate memoryAdmission;
+    private final LongSupplier headroom;
     private final LongSupplier clock;
     private RenderTuning tuning = RenderTuning.READER;
     private RenderMetrics metrics;
+    private final RenderTrace trace;
+
+    private void evicted(Key key, int reason) {
+        if (trace != null) trace.tile(RenderTrace.EVICT, key.owner, key.tile, 0, reason);
+    }
     private long reservedBytes;
     private final Map<Object, Long> backingAllocations = new LinkedHashMap<>();
     private final Map<Object, Runnable> wakeups = new LinkedHashMap<>();
@@ -36,7 +39,7 @@ public final class RenderCoordinator {
     private boolean foreground = true;
     private long pressureUntil;
     private long pressureGeneration;
-    private boolean memoryRefused;
+    private long trimmedForDeficit;
     private final Semaphore decodeSlot = new Semaphore(1);
     private final RenderScheduler scheduler = new RenderScheduler();
     private final AtomicInteger visibleWaiting = new AtomicInteger();
@@ -47,13 +50,8 @@ public final class RenderCoordinator {
 
     public RenderCoordinator(Context context, long heapBytes, String level,
             RenderTuning tuning, RenderMetrics metrics) {
-        this(heapBytes, level, new AndroidBufferingMemory(context, heapBytes), tuning, metrics);
-    }
-
-    private RenderCoordinator(long heapBytes, String level, AndroidBufferingMemory memory,
-            RenderTuning tuning, RenderMetrics metrics) {
-        this(heapBytes, level, memory, SystemClock::elapsedRealtime, tuning, metrics);
-        memoryAdmission = memory::hasRoomFor;
+        this(heapBytes, level, SystemClock::elapsedRealtime, tuning, metrics,
+                new AndroidBufferingMemory(context, heapBytes)::headroomBytes);
     }
 
     /** Instrumentation seam; production uses the Android system/native monitor above. */
@@ -66,18 +64,25 @@ public final class RenderCoordinator {
 
     public RenderCoordinator(long heapBytes, String level,
             BooleanSupplier memoryAvailable, LongSupplier clock) {
-        this.heapBytes = heapBytes;
-        this.memoryAvailable = memoryAvailable;
-        this.memoryAdmission = ignored -> memoryAvailable.getAsBoolean();
-        this.clock = clock;
-        setLevel(level);
+        this(heapBytes, level, memoryAvailable, clock, RenderTuning.READER, null);
     }
 
     /** Deterministic Android/JVM test seam; not the production pressure monitor. */
     public RenderCoordinator(long heapBytes, String level, BooleanSupplier memoryAvailable,
             LongSupplier clock, RenderTuning tuning, RenderMetrics metrics) {
-        this(heapBytes, level, memoryAvailable, clock);
-        this.tuning = tuning; this.metrics = metrics; setLevel(level);
+        this(heapBytes, level, clock, tuning, metrics,
+                () -> memoryAvailable.getAsBoolean() ? Long.MAX_VALUE : BufferingPolicy.PRESSURE);
+    }
+
+    RenderCoordinator(long heapBytes, String level, LongSupplier clock, RenderTuning tuning,
+            RenderMetrics metrics, LongSupplier headroom) {
+        this.heapBytes = heapBytes;
+        this.clock = clock;
+        this.headroom = headroom;
+        this.tuning = tuning;
+        this.metrics = metrics;
+        this.trace = metrics == null ? null : metrics.trace;
+        setLevel(level);
     }
 
     public synchronized void setLevel(String level) {
@@ -115,6 +120,7 @@ public final class RenderCoordinator {
             synchronized (RenderCoordinator.this) {
                 if (reservation != 0) releaseDecode(reservation);
                 Key key = new Key(owner, tile);
+                if (trace != null) trace.tile(RenderTrace.VISIBLE, owner, tile, 0, bitmap.getAllocationByteCount());
                 Bitmap previous = visibleEntries.put(key, bitmap);
                 if (previous != null) visibleBytes -= previous.getAllocationByteCount();
                 visibleBytes += bitmap.getAllocationByteCount();
@@ -137,6 +143,27 @@ public final class RenderCoordinator {
             if (bitmap != null && tuning.prioritized) workFinished();
             return bitmap;
         }
+        /** Borrow only other levels of this page, with visible entries taking precedence. */
+        Map<TileKey, Bitmap> fallbacks(int page, int width, int height, float scale) {
+            synchronized (RenderCoordinator.this) {
+                Map<TileKey, Bitmap> result = new LinkedHashMap<>();
+                collectFallbacks(entries, result, page, width, height, scale);
+                collectFallbacks(visibleEntries, result, page, width, height, scale);
+                return result;
+            }
+        }
+
+        private void collectFallbacks(Map<Key, Bitmap> source, Map<TileKey, Bitmap> result,
+                int page, int width, int height, float scale) {
+            for (Map.Entry<Key, Bitmap> entry : source.entrySet()) {
+                TileKey tile = entry.getKey().tile;
+                if (entry.getKey().owner == owner && tile.page() == page && tile.width() == width &&
+                        tile.height() == height && tile.renderScale() != scale && !entry.getValue().isRecycled()) {
+                    result.put(tile, entry.getValue());
+                }
+            }
+        }
+
         Map<TileKey, Bitmap> snapshot() {
             synchronized (RenderCoordinator.this) {
                 Map<TileKey, Bitmap> result = new LinkedHashMap<>();
@@ -152,6 +179,7 @@ public final class RenderCoordinator {
                 while (iterator.hasNext()) {
                     Map.Entry<Key, Bitmap> entry = iterator.next();
                     if (entry.getKey().owner == owner) {
+                        evicted(entry.getKey(), RenderTrace.RELEASE);
                         visibleBytes -= entry.getValue().getAllocationByteCount(); iterator.remove();
                     }
                 }
@@ -181,10 +209,12 @@ public final class RenderCoordinator {
     }
 
     private void trimVisible(Object owner, long ownerLimit) {
-        while (visibleBytes > visibleLimitBytes() || ownerVisibleBytes(owner) > ownerLimit ||
-                pixelBytes() > pixelLimitBytes()) {
+        // The global total bounds every owner's share. Only count an individual
+        // owner if it could exceed its cap, then update that count as we evict.
+        long owned = visibleBytes > ownerLimit ? ownerVisibleBytes(owner) : 0;
+        while (visibleBytes > visibleLimitBytes() || owned > ownerLimit || pixelBytes() > pixelLimitBytes()) {
             Key victim = null;
-            boolean ownerOver = ownerVisibleBytes(owner) > ownerLimit;
+            boolean ownerOver = owned > ownerLimit;
             for (Key key : visibleEntries.keySet()) {
                 if ((!ownerOver || key.owner == owner) && !visible(key)) { victim = key; break; }
             }
@@ -194,15 +224,19 @@ public final class RenderCoordinator {
                 }
             }
             if (victim == null) break;
+            int reason = ownerOver ? RenderTrace.OWNER_LIMIT :
+                    visibleBytes > visibleLimitBytes() ? RenderTrace.VISIBLE_LIMIT : RenderTrace.SESSION_LIMIT;
             Bitmap bitmap = visibleEntries.remove(victim);
             visibleBytes -= bitmap.getAllocationByteCount();
+            if (ownerOver && victim.owner == owner) owned -= bitmap.getAllocationByteCount();
             // Already allocated pixels may survive a backward turn within the optional ceiling.
-            if (enabled() && bitmap.getAllocationByteCount() <= limitBytes - usedBytes - reservedBytes &&
+            if (enabled() && trimmedForDeficit == 0 && bitmap.getAllocationByteCount() <= limitBytes - usedBytes - reservedBytes &&
                     bitmap.getAllocationByteCount() <= pixelLimitBytes() - pixelBytes()) {
                 Bitmap old = entries.put(victim, bitmap);
                 if (old != null) usedBytes -= old.getAllocationByteCount();
                 usedBytes += bitmap.getAllocationByteCount(); history.add(victim);
-            }
+                if (trace != null) trace.tile(RenderTrace.HISTORY, victim.owner, victim.tile, 0, reason);
+            } else evicted(victim, reason);
         }
     }
 
@@ -216,10 +250,38 @@ public final class RenderCoordinator {
         return visibleBytes + usedBytes + reservedBytes + decodingBytes + backingBytes();
     }
 
+    // The single-page experiment changes only which optional pixels leave.
+    // Keep the actual plan first, then the current page and its neighbors.
+    private int evictionRank(Key key) {
+        int rank = rank(key);
+        if (rank != Integer.MAX_VALUE || tuning.turnExperiment != RenderTuning.TurnExperiment.KEEP_NEIGHBORS)
+            return rank;
+        java.util.Set<TileKey> demand = visibleDemand.get(key.owner);
+        if (demand == null || demand.isEmpty()) return rank;
+        int distance = Math.abs(key.tile.page() - demand.iterator().next().page());
+        return distance <= 1 ? Integer.MAX_VALUE - 2 + distance : rank;
+    }
+
+    private Key leastUsefulOptional() {
+        Key victim = null;
+        int worst = -1;
+        for (Key key : entries.keySet()) {
+            int rank = evictionRank(key);
+            if (rank > worst) {
+                victim = key;
+                worst = rank;
+                if (worst == Integer.MAX_VALUE) break;
+            }
+        }
+        return victim;
+    }
+
     private boolean makeRoom(long additional) {
         while (additional > pixelLimitBytes() - pixelBytes()) {
             if (!entries.isEmpty()) {
-                Key victim = entries.keySet().iterator().next();
+                Key victim = tuning.turnExperiment == RenderTuning.TurnExperiment.KEEP_NEIGHBORS
+                        ? leastUsefulOptional() : entries.keySet().iterator().next();
+                evicted(victim, RenderTrace.SESSION_LIMIT);
                 Bitmap bitmap = entries.remove(victim); history.remove(victim);
                 usedBytes -= bitmap.getAllocationByteCount();
                 if (metrics != null) metrics.evicted(bitmap.getAllocationByteCount());
@@ -228,6 +290,7 @@ public final class RenderCoordinator {
             Key victim = null;
             for (Key key : visibleEntries.keySet()) if (!visible(key)) { victim = key; break; }
             if (victim == null) return false;
+            evicted(victim, RenderTrace.SESSION_LIMIT);
             visibleBytes -= visibleEntries.remove(victim).getAllocationByteCount();
         }
         return true;
@@ -273,13 +336,12 @@ public final class RenderCoordinator {
     }
     /** Lower rank means nearer use. All owners compete under the same byte ceiling. */
     void plan(Object owner, Map<TileKey, Integer> candidates) {
-        boolean changed;
         synchronized (this) {
-            Map<TileKey, Integer> old = plans.put(owner, new LinkedHashMap<>(candidates));
-            changed = !candidates.equals(old);
+            if (candidates.equals(plans.get(owner))) return;
+            plans.put(owner, new LinkedHashMap<>(candidates));
         }
         // A changed rank can unblock another owner even when this owner queues no work.
-        if (changed) workAvailableExcept(owner);
+        workAvailableExcept(owner);
     }
     void cancelPlan(Object owner) {
         boolean changed;
@@ -296,26 +358,74 @@ public final class RenderCoordinator {
         return plan == null ? Integer.MAX_VALUE : plan.getOrDefault(key.tile, Integer.MAX_VALUE);
     }
     /** Replace only content farther away than this request; never churn equally useful tiles. */
-    synchronized boolean reserve(Object owner, TileKey key, long bytes) {
+    boolean reserve(Object owner, TileKey key, long bytes) {
+        return reserve(owner, key, bytes, -1);
+    }
+    synchronized boolean reserve(Object owner, TileKey key, long bytes, int returnPage) {
         int priority = rank(new Key(owner, key));
         if (!enabled() || priority == Integer.MAX_VALUE || bytes <= 0 || bytes > limitBytes) return false;
-        while (bytes > limitBytes - usedBytes - reservedBytes) {
-            Key victim = null;
-            int worst = priority;
-            for (Key candidate : entries.keySet()) {
-                int candidateRank = rank(candidate);
-                if (candidateRank > worst) { victim = candidate; worst = candidateRank; }
+        // Both limits apply to optional work. Preflight the entire replacement before
+        // evicting anything so a rejected request cannot punch a hole in the next frame.
+        long needed = Math.max(bytes - (limitBytes - usedBytes - reservedBytes),
+                bytes - (pixelLimitBytes() - pixelBytes()));
+        if (needed > 0) {
+            java.util.List<Map.Entry<Key, Bitmap>> victims = new java.util.ArrayList<>();
+            long available = 0;
+            for (Map.Entry<Key, Bitmap> entry : entries.entrySet()) {
+                if (rank(entry.getKey()) <= priority) continue;
+                // Only optional replacement is affected. Pressure and visible work retain full priority.
+                if (returnPage >= 0 && entry.getKey().owner == owner && entry.getKey().tile.page() == returnPage) {
+                    if (metrics != null) metrics.protectedCandidate();
+                    continue;
+                }
+                victims.add(entry);
+                available += entry.getValue().getAllocationByteCount();
             }
-            if (victim == null) break;
-            Bitmap removed = entries.remove(victim);
-            usedBytes -= removed.getAllocationByteCount();
-            boolean wasHistory = history.remove(victim);
-            if (metrics != null) {
-                metrics.priorityEvicted(removed.getAllocationByteCount());
-                if (!wasHistory) metrics.evicted(removed.getAllocationByteCount());
+            if (available < needed) {
+                if (trace != null) trace.tile(RenderTrace.DENIED, owner, key, 0,
+                        bytes > limitBytes - usedBytes - reservedBytes ? RenderTrace.OPTIONAL_LIMIT : RenderTrace.SESSION_LIMIT);
+                if (metrics != null) {
+                    if (bytes > limitBytes - usedBytes - reservedBytes) metrics.capacityDenied();
+                    else metrics.memoryDenied();
+                    if (priority == 0) metrics.nearDenied();
+                }
+                return false;
             }
+            // Stable ordering retains the LRU tie-break among equally distant candidates.
+            victims.sort((a, b) -> Integer.compare(rank(b.getKey()), rank(a.getKey())));
+            // Check growth after the proposed evictions before changing residency.
+            long displaced = 0;
+            for (Map.Entry<Key, Bitmap> entry : victims) {
+                displaced += entry.getValue().getAllocationByteCount();
+                if (displaced >= needed) break;
+            }
+            if (!hasMemoryRoom(bytes + (tuning.cacheMiB == 0 ? 0 : displaced))) {
+                if (trace != null) trace.tile(RenderTrace.DENIED, owner, key, 0, RenderTrace.ADMISSION);
+                if (metrics != null) {
+                    metrics.memoryDenied();
+                    if (priority == 0) metrics.nearDenied();
+                }
+                return false;
+            }
+            for (Map.Entry<Key, Bitmap> entry : victims) {
+                Key victim = entry.getKey();
+                evicted(victim, RenderTrace.PRIORITY);
+                int size = entries.remove(victim).getAllocationByteCount();
+                usedBytes -= size;
+                boolean wasHistory = history.remove(victim);
+                if (metrics != null) {
+                    metrics.priorityEvicted(size);
+                    if (!wasHistory) metrics.evicted(size);
+                }
+                needed -= size;
+                if (needed <= 0) break;
+            }
+            reservedBytes += bytes;
+            recordMemory();
+            return true;
         }
         boolean accepted = reserve(bytes);
+        if (!accepted && trace != null) trace.tile(RenderTrace.DENIED, owner, key, 0, RenderTrace.ADMISSION);
         if (!accepted && priority == 0 && metrics != null) metrics.nearDenied();
         return accepted;
     }
@@ -352,9 +462,7 @@ public final class RenderCoordinator {
     public synchronized long freeBytes() { return Math.max(0, limitBytes - usedBytes - reservedBytes); }
     private void recordMemory() {
         if (metrics == null) return;
-        long visible = visibleBytes, backing = 0;
-        for (long bytesHeld : backingAllocations.values()) backing += bytesHeld;
-        metrics.memory(visible, backing, usedBytes, reservedBytes, decodingBytes);
+        metrics.memory(visibleBytes, backingBytes(), usedBytes, reservedBytes, decodingBytes);
     }
 
     public synchronized void setForeground(boolean foreground) {
@@ -370,8 +478,9 @@ public final class RenderCoordinator {
 
     public void visibleQueued() { visibleWaiting.incrementAndGet(); }
     public void visibleFinished() { visibleWaiting.decrementAndGet(); }
+    boolean hasVisibleWork() { return visibleWaiting.get() != 0; }
     public boolean beginSpeculativeDecode() {
-        if (!hasMemoryRoom() || visibleWaiting.get() != 0 ||
+        if (hasVisibleWork() || !hasMemoryRoom() ||
                 !decodeSlot.tryAcquire()) return false;
         boolean admitted = false;
         try {
@@ -391,26 +500,10 @@ public final class RenderCoordinator {
         return entries.containsKey(new Key(owner, key));
     }
 
-    public Bitmap take(Object owner, TileKey key) {
-        Bitmap bitmap;
-        synchronized (this) {
-            Key id = new Key(owner, key);
-            bitmap = entries.remove(id);
-            boolean wasHistory = history.remove(id);
-            if (bitmap != null) usedBytes -= bitmap.getAllocationByteCount();
-            if (bitmap != null && !wasHistory && metrics != null) metrics.useful(bitmap.getAllocationByteCount());
-        }
-        if (bitmap != null && tuning.prioritized) workFinished();
-        return bitmap;
-    }
-
     synchronized Bitmap borrow(Object owner, TileKey key) { return entries.get(new Key(owner, key)); }
 
     public synchronized void put(Object owner, TileKey key, Bitmap bitmap) {
         offer(owner, key, bitmap, false);
-    }
-    public synchronized void putHistory(Object owner, TileKey key, Bitmap bitmap) {
-        offer(owner, key, bitmap, true);
     }
     public synchronized boolean offer(Object owner, TileKey key, Bitmap bitmap, boolean recent) {
         if (bitmap == null || bitmap.isRecycled() || !hasMemoryRoom()) return false;
@@ -423,6 +516,8 @@ public final class RenderCoordinator {
             // History is opportunistic: a displaced visible tile cannot evict the next frame.
             if (size - replaced > limitBytes - usedBytes - reservedBytes) return false;
         }
+        if (trace != null) trace.tile(recent ? RenderTrace.HISTORY : RenderTrace.OPTIONAL,
+                owner, key, 0, bitmap.getAllocationByteCount());
         Bitmap previous = entries.put(id, bitmap);
         if (previous != null) usedBytes -= previous.getAllocationByteCount();
         if (recent) history.add(id); else history.remove(id);
@@ -451,6 +546,7 @@ public final class RenderCoordinator {
         while (iterator.hasNext()) {
             Map.Entry<Key, Bitmap> entry = iterator.next();
             if (entry.getKey().owner == owner) {
+                evicted(entry.getKey(), RenderTrace.RELEASE);
                 usedBytes -= entry.getValue().getAllocationByteCount();
                 history.remove(entry.getKey());
                 iterator.remove();
@@ -459,10 +555,11 @@ public final class RenderCoordinator {
     }
 
     public synchronized void clear() {
-        clearEntries();
+        clearEntries(RenderTrace.CLEAR);
         plans.clear();
     }
-    private void clearEntries() {
+    private void clearEntries(int reason) {
+        if (trace != null) for (Key key : entries.keySet()) evicted(key, reason);
         entries.clear();
         history.clear();
         usedBytes = 0L;
@@ -481,6 +578,7 @@ public final class RenderCoordinator {
                     for (Key id : entries.keySet()) if (!history.contains(id)) { victim = id; break; }
                 }
             }
+            evicted(victim, RenderTrace.OPTIONAL_LIMIT);
             Bitmap bitmap = entries.remove(victim);
             boolean wasHistory = history.remove(victim);
             usedBytes -= bitmap.getAllocationByteCount();
@@ -494,24 +592,45 @@ public final class RenderCoordinator {
     private synchronized boolean hasMemoryRoom(long additional) {
         if (!enabled()) return false;
         long started = metrics == null ? 0 : System.nanoTime();
+        long room;
         try {
-            if (tuning.boundedAdmission()
-                    ? memoryAdmission.test(additional + reservedBytes + futureGrowth())
-                    : memoryAvailable.getAsBoolean()) {
-                memoryRefused = false;
-                return true;
-            }
+            room = headroom.getAsLong();
         } catch (RuntimeException ignored) {
-            // A failed sample cannot authorize speculative allocations.
+            room = BufferingPolicy.PRESSURE;
         } finally {
             if (metrics != null) metrics.guard(System.nanoTime() - started);
         }
-        if (metrics != null) metrics.guardRefused();
-        if (!memoryRefused) pressureGeneration++;
-        memoryRefused = true;
-        // Keep the desired plan on a refused sample: restoring it must not create
-        // a plan-change/refill loop while the same memory refusal persists.
-        if (tuning.prioritized) clearEntries(); else clear();
+        if (room >= 0) {
+            trimmedForDeficit = 0;
+            if (!tuning.boundedAdmission() || additional + reservedBytes + futureGrowth() <= room) return true;
+        }
+
+        long before = usedBytes;
+        if (!tuning.prioritized) clear();
+        else if (room == BufferingPolicy.PRESSURE) {
+            clearEntries(RenderTrace.PRESSURE);
+            trimmedForDeficit = 0;
+        } else if (room < 0) {
+            // Native reclamation can lag behind eviction. Repeated samples of the same
+            // deficit must not successively drain the whole next frame.
+            if (-room - trimmedForDeficit >= usedBytes) {
+                trimmedForDeficit += usedBytes;
+                clearEntries(RenderTrace.DEFICIT);
+            }
+            while (!entries.isEmpty() && trimmedForDeficit < -room) {
+                Key victim = leastUsefulOptional();
+                evicted(victim, RenderTrace.DEFICIT);
+                int bytes = entries.remove(victim).getAllocationByteCount();
+                history.remove(victim);
+                usedBytes -= bytes;
+                trimmedForDeficit += bytes;
+            }
+        }
+        // A projected overrun only refuses new work. Existing tiles still fit.
+        if (before != usedBytes) pressureGeneration++;
+        if (trace != null) trace.refusal(room, additional, reservedBytes, futureGrowth(),
+                visibleBytes, backingBytes(), decodingBytes, before, before - usedBytes);
+        if (metrics != null) metrics.guardRefused(room, before - usedBytes);
         return false;
     }
 

@@ -11,6 +11,10 @@ public final class RenderTuning {
     public final int cacheMiB;
     private final boolean admissionOnly;
     public final boolean prioritized;
+    public enum TurnExperiment { NONE, KEEP_NEIGHBORS, PREDICT_AT_START }
+    final TurnExperiment turnExperiment;
+    public enum Experiment { NONE, CONTROL, CONTINUITY, COVERAGE, RETENTION, BOUNDARY, TRANSITION }
+    public final Experiment experiment;
 
     public RenderTuning(boolean byteLookahead, boolean refill, boolean predictedFrame,
             boolean historyFallback, int cacheMiB) {
@@ -20,11 +24,12 @@ public final class RenderTuning {
     /** Independent diagnostic control for admission without extending range or enabling refill. */
     public RenderTuning(boolean byteLookahead, boolean refill, boolean predictedFrame,
             boolean historyFallback, int cacheMiB, boolean admissionOnly) {
-        this(byteLookahead, refill, predictedFrame, historyFallback, cacheMiB, admissionOnly, false);
+        this(byteLookahead, refill, predictedFrame, historyFallback, cacheMiB, admissionOnly, false, TurnExperiment.NONE, Experiment.NONE);
     }
 
     private RenderTuning(boolean byteLookahead, boolean refill, boolean predictedFrame,
-            boolean historyFallback, int cacheMiB, boolean admissionOnly, boolean prioritized) {
+            boolean historyFallback, int cacheMiB, boolean admissionOnly, boolean prioritized,
+            TurnExperiment turnExperiment, Experiment experiment) {
         this.byteLookahead = byteLookahead;
         this.refill = refill;
         this.predictedFrame = predictedFrame;
@@ -32,12 +37,46 @@ public final class RenderTuning {
         this.cacheMiB = Math.max(0, Math.min(128, cacheMiB));
         this.admissionOnly = admissionOnly;
         this.prioritized = prioritized;
+        this.turnExperiment = turnExperiment;
+        this.experiment = experiment;
     }
 
     /** Larger capacity remains an explicit comparison choice until live validation. */
     public static RenderTuning reader(int requestedMiB) {
+        return reader(requestedMiB, TurnExperiment.NONE);
+    }
+
+    /** Single-page diagnostic controls use the ordinary reader's memory allowance. */
+    public static RenderTuning turnProbe(TurnExperiment experiment) {
+        return reader(0, experiment);
+    }
+
+    private static RenderTuning reader(int requestedMiB, TurnExperiment experiment) {
+        return reader(requestedMiB, experiment, Experiment.NONE);
+    }
+
+    /** Isolated alternatives to the pre-rollout reader. Cannot combine with turn probes. */
+    public static RenderTuning experiment(Experiment experiment) {
+        return reader(0, TurnExperiment.NONE, experiment);
+    }
+
+    private static RenderTuning reader(int requestedMiB, TurnExperiment turn, Experiment experiment) {
         return new RenderTuning(false, true, true, false,
-                Math.max(0, Math.min(64, requestedMiB)), true, true);
+                Math.max(0, Math.min(64, requestedMiB)), true, true, turn, experiment);
+    }
+
+    /** CONTROL keeps the pre-rollout benchmark reference independent of reader defaults. */
+    boolean continuesPrefetch(boolean tallRaster) {
+        return experiment == Experiment.CONTINUITY || experiment == Experiment.BOUNDARY ||
+                (prioritized && experiment == Experiment.NONE && tallRaster);
+    }
+
+    /** Only optional replacement honors the first neighbor skipped in a jump chain. */
+    int skippedPage(int previous, int from, int to) {
+        if (!prioritized || (experiment != Experiment.NONE && experiment != Experiment.RETENTION)) return -1;
+        if (from == to) return previous;
+        if (Math.abs(to - from) == 1) return -1;
+        return previous >= 0 ? previous : from + Integer.signum(to - from);
     }
 
     public boolean boundedAdmission() { return admissionOnly || byteLookahead || refill || cacheMiB > 0; }

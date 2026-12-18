@@ -32,7 +32,12 @@ public class RenderedTilePolicyTest {
     @Test public void mixedDocumentBoundariesShareTheSameFrameBudget() {
         var region = new RenderedTilePolicy.Region(0, 0, 4000, 4000, 4000, 4000, 1f);
         var regions = java.util.List.of(region, region);
-        float[] scales = RenderedTilePolicy.mixedFrameScales(regions, new boolean[]{true, false}, 20L << 20);
+        boolean[] raster = {true, false};
+        float[] targets = new float[regions.size()];
+        float[] scales = RenderedTilePolicy.mixedFrameScales(regions, raster, 20L << 20, targets);
+        org.junit.Assert.assertArrayEquals(
+                RenderedTilePolicy.mixedFrameScales(regions, raster, Long.MAX_VALUE), targets, 0f);
+        assertTrue(scales[0] < targets[0] || scales[1] < targets[1]);
         assertTrue(RenderedTilePolicy.rasterTileBytes(region, scales[0]) +
                 RenderedTilePolicy.tileBytes(region, scales[1]) <= 20L << 20);
     }

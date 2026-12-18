@@ -16,20 +16,22 @@ public class RenderSchedulerTest {
         RenderScheduler scheduler = new RenderScheduler(1);
         Object owner = new Object();
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
-        CountDownLatch finished = new CountDownLatch(3);
+        CountDownLatch finished = new CountDownLatch(5);
         List<String> order = Collections.synchronizedList(new ArrayList<>());
         scheduler.execute(owner, work(2, () -> { entered.countDown(); await(release); }));
         assertTrue(entered.await(5, TimeUnit.SECONDS));
         try {
             scheduler.execute(new Object(), work(3, () -> { order.add("optional"); finished.countDown(); }));
             scheduler.execute(new Object(), work(2, () -> { order.add("visible"); finished.countDown(); }));
+            scheduler.execute(new Object(), work(2, () -> { order.add("second"); finished.countDown(); }));
+            scheduler.execute(new Object(), work(1, () -> { order.add("coarse"); finished.countDown(); }));
             scheduler.execute(owner, work(0, () -> { order.add("cleanup"); finished.countDown(); }));
             RenderScheduler.Work cancelled = work(1, () -> order.add("cancelled"));
             scheduler.execute(new Object(), cancelled);
             assertTrue(scheduler.remove(cancelled));
         } finally { release.countDown(); }
         assertTrue(finished.await(5, TimeUnit.SECONDS));
-        assertEquals(List.of("cleanup", "visible", "optional"), order);
+        assertEquals(List.of("cleanup", "coarse", "visible", "second", "optional"), order);
     }
 
     @Test public void documentsAreSerializedAndRetiringWorkKeepsItsSlot() throws Exception {

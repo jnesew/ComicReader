@@ -55,12 +55,16 @@ final class ContinuousSeriesController {
         requestContinuousAdjacent(1, false);
     }
 
-    void leaveContinuousSession(String readingMode) {
+    void leaveContinuousSession(String readingMode, ReaderSession.OpenPosition entry) {
         if (session.document() == null || session.renderer() == null || session.progress() == null) return;
-        int page = session.reader.canvas.page();
-        float ratio = session.reader.canvas.pageRatio();
-        session.progress().page = page;
-        session.progress().scrollRatio = ratio;
+        // The top of a tall continuous viewport may be several pages before its end.
+        session.progress().page = switch (entry) {
+            case END -> session.document().count() - 1;
+            case BEGINNING -> 0;
+            case REMEMBERED -> session.reader.canvas.page();
+        };
+        session.progress().scrollRatio = entry == ReaderSession.OpenPosition.REMEMBERED
+                ? session.reader.canvas.pageRatio() : 0f;
         if (!session.document().isUnavailable()) {
             session.progress().lastOpened = System.currentTimeMillis();
             session.saves.persistSnapshot(session.active);
@@ -72,10 +76,15 @@ final class ContinuousSeriesController {
         continuousResources.clear();
         continuousErrors.clear();
         session.progress().readingMode = readingMode;
-        session.progress().zoomMode = ComicCanvasView.FIT_WIDTH;
-        session.progress().zoom = 1f;
+        if (entry == ReaderSession.OpenPosition.REMEMBERED) {
+            // A manual layout switch keeps the current page and drops continuous magnification.
+            session.progress().zoomMode = ComicCanvasView.FIT_PAGE.equals(session.progress().seriesZoom)
+                    ? ComicCanvasView.FIT_PAGE : ComicCanvasView.FIT_WIDTH;
+            session.progress().zoom = 1f;
+        }
         session.reader.canvas.setDocument(session.renderer(), session.document().pages(), session.progress(),
-                session.preferences.splitWidePages(session.document().key()), false);
+                session.preferences.splitWidePages(session.document().key()), entry == ReaderSession.OpenPosition.END);
+        session.reader.updateBookmark(session.database.isBookmarked(session.document().key(), session.reader.canvas.page()));
         session.reader.updatePosition(session.reader.canvas.page(), session.reader.canvas.pageEnd(), session.document().count());
         session.reader.updateZoom(session.reader.canvas.zoomMode(), session.reader.canvas.zoom(),
                 session.reader.canvas.zoomGesturesLocked());
@@ -88,6 +97,8 @@ final class ContinuousSeriesController {
             session.progress().lastOpened = System.currentTimeMillis();
             session.saves.persistSnapshot(session.active);
         }
+        boolean backward = session.document() != null &&
+                session.reader.canvas.crossedBackwardFrom(session.document().key());
         cancelContinuousPrefetch();
         session.active = next;
         session.reader.setUnavailable(session.document().isUnavailable());
@@ -99,13 +110,35 @@ final class ContinuousSeriesController {
                 session.document().isUnavailable() ? session.database.publicationMetadata(key) : session.document().metadata()));
         session.reader.updatePosition(session.reader.canvas.page(), session.reader.canvas.pageEnd(), session.document().count());
         session.reader.updateBookmark(session.database.isBookmarked(session.document().key(), session.reader.canvas.page()));
-        session.progress().favorite = session.database.get(session.document().key()).favorite;
-        session.reader.updateFavorite(session.progress().favorite);
+        ReadingProgress saved = session.database.get(key);
+        session.progress().favorite = saved.favorite;
+        session.progress().seriesLayout = saved.seriesLayout;
+        session.progress().seriesZoom = saved.seriesZoom;
+        session.reader.updateFavorite(saved.favorite);
         session.reader.setRightToLeft(ReadingDirection.isRightToLeft(
                 ReaderDefaults.direction(session.progress().readingDirection,
                         session.progress().readingDirectionOverride,
                         session.preferences.defaultReadingDirection()),
                 session.document().suggestedRightToLeft()));
+        if (!next.document.isUnavailable() &&
+                !ComicCanvasView.CONTINUOUS.equals(ReaderDefaults.layout(saved, session.preferences.defaultReadingLayout()))) {
+            // Finish the scroll callback (including read status) before replacing the page map.
+            int generation = session.openGeneration;
+            session.mainHandler.post(() -> {
+                if (session.destroyed || generation != session.openGeneration || session.active != next ||
+                        !session.reader.canvas.isContinuous()) return;
+                // A buffered issue can predate a changed series default or an issue exception.
+                ReadingProgress current = session.database.get(key);
+                if (current.uri.isEmpty()) return;
+                next.progress.seriesLayout = current.seriesLayout;
+                next.progress.seriesZoom = current.seriesZoom;
+                session.applyOpeningZoom(current);
+                next.progress.readingMode = current.readingMode;
+                next.progress.readingModeOverride = current.readingModeOverride;
+                session.applyLayout(backward ? ReaderSession.OpenPosition.END : ReaderSession.OpenPosition.BEGINNING);
+            });
+            return true;
+        }
         trimContinuousResources();
         refreshContinuousDocuments(key, session.reader.canvas.page(), session.reader.canvas.pageRatio());
         requestContinuousAdjacent(-1, false);

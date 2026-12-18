@@ -38,6 +38,7 @@ public final class LibraryCardTests {
                                 recycledCards(context, density, display);
                             }
                             changingTitleDisplay(context, density);
+                            if (density == LibraryGridDensity.STANDARD) changingCoverSize(context);
                         }
                         catch (Throwable error) { failure.set(error); }
                     });
@@ -121,6 +122,32 @@ public final class LibraryCardTests {
             check(oldBadge == null || oldBadge.getVisibility() == View.GONE, "An issue badge leaked into a grouped series");
             check(!atEnd.read && !strip.read, "Showing progress changed explicit read status");
         } finally { covers.close(); }
+    }
+
+    private static void changingCoverSize(Context context) {
+        ReadingProgress item = comic("Series issue", "7");
+        item.page = 3; item.pageCount = 10; item.lastOpened = 123;
+        try (CoverThumbnailLoader covers = new CoverThumbnailLoader()) {
+            LibraryGridAdapter adapter = new LibraryGridAdapter(context, null, group -> { }, covers,
+                    LibraryGridDensity.STANDARD, LibraryTitleDisplay.TWO_LINES);
+            adapter.submit(List.of(item), List.of(), false);
+            FrameLayout parent = new FrameLayout(context);
+            ViewGroup card = (ViewGroup) adapter.getView(0, null, parent);
+            for (LibraryGridDensity density : new LibraryGridDensity[]{LibraryGridDensity.DENSE,
+                    LibraryGridDensity.LARGE, LibraryGridDensity.COMPACT, LibraryGridDensity.STANDARD}) {
+                adapter.setDensity(density);
+                card = (ViewGroup) adapter.getView(0, card, parent);
+                ViewGroup fresh = (ViewGroup) adapter.getView(0, null, parent);
+                layout(card, context, density);
+                layout(fresh, context, density);
+                check(find(card, ImageView.class).getHeight() == Ui.dp(context, density.coverHeightDp),
+                        "Recycled issue retained the old cover height at " + density);
+                check(card.getHeight() == fresh.getHeight() &&
+                                describedText(card, item.title).getTextSize() == describedText(fresh, item.title).getTextSize() &&
+                                bounds(card, find(card, ProgressBar.class)).equals(bounds(fresh, find(fresh, ProgressBar.class))),
+                        "Resized issue no longer aligns with new cards at " + density);
+            }
+        }
     }
 
     private static void changingTitleDisplay(Context context, LibraryGridDensity density) {

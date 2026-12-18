@@ -49,6 +49,12 @@ public final class RenderedTilePolicy {
     /** One visible-frame budget also applies across mixed-format issue boundaries. */
     public static float[] mixedFrameScales(java.util.List<Region> regions, boolean[] rasterPages,
             long budgetBytes) {
+        return mixedFrameScales(regions, rasterPages, budgetBytes, null);
+    }
+
+    /** Optionally retain the unbudgeted levels for resolution hysteresis in the same pass. */
+    public static float[] mixedFrameScales(java.util.List<Region> regions, boolean[] rasterPages,
+            long budgetBytes, float[] targets) {
         if (rasterPages.length != regions.size()) throw new IllegalArgumentException("Page kinds differ");
         float[] scales = new float[regions.size()];
         for (int i = 0; i < scales.length; i++) {
@@ -61,6 +67,7 @@ public final class RenderedTilePolicy {
                 scales[i] = chooseRenderScale(display);
             }
         }
+        if (targets != null) System.arraycopy(scales, 0, targets, 0, scales.length);
         while (true) {
             long total = 0L;
             long largest = -1L;

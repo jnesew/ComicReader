@@ -1,35 +1,35 @@
 package io.github.jnesew.comicviewer.ui;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
 import io.github.jnesew.comicviewer.R;
 import io.github.jnesew.comicviewer.data.ReaderPreferences;
 import io.github.jnesew.comicviewer.render.ComicCanvasView;
+import io.github.jnesew.comicviewer.render.PagePreviewLoader;
+import io.github.jnesew.comicviewer.ui.dialog.PageNavigator;
 import io.github.jnesew.comicviewer.util.Ui;
+
+import java.util.function.IntConsumer;
 
 public final class ReaderScreen extends FrameLayout {
     public interface Listener {
         void onHome();
         void onPrevious();
         void onNext();
-        void onSeek(int page);
-        void onVisualPageJump();
-        void onPagePreviewRequested(int page);
-        void onPagePreviewCancelled();
+        void onVisualPageJump(int initialPage);
         void onBookmark();
         void onFavorite();
         default void onIssueDetails() { }
@@ -53,25 +53,27 @@ public final class ReaderScreen extends FrameLayout {
     private final TextView pageLabel;
     private final TextView zoomLabel;
     private final TextView modeLabel;
-    private final SeekBar seekBar;
+    private final PageSlider seekBar;
     private final LinearLayout navigationControls;
     private final TextView previousButton;
     private final TextView nextButton;
     private boolean rightToLeft;
     private final TextView retry;
     private boolean unavailable;
-    private final LinearLayout previewCard;
-    private final ImageView previewImage;
-    private final ProgressBar previewLoading;
-    private final TextView previewUnavailable;
-    private final TextView previewLabel;
+    private final LinearLayout status;
+    private final LinearLayout pickerFooter;
+    private final TextView selectionLabel;
+    private PageNavigator navigator;
+    private IntConsumer jump;
+    private IntConsumer enterNumber;
+    private int currentPage;
+    private int currentEnd;
+    private int insetTop;
+    private int insetLeft;
+    private int insetRight;
     private final Runnable hideChrome;
     private boolean chromeVisible = true;
-    private boolean updatingSeek;
-    private boolean seekTracking;
     private int pageCount;
-    private int selectedSeekPage;
-    private int previewPage = -1;
 
     public final ComicCanvasView canvas;
 
@@ -135,12 +137,12 @@ public final class ReaderScreen extends FrameLayout {
         bottomBar.setPadding(Ui.dp(context, 10), Ui.dp(context, 8), Ui.dp(context, 10), Ui.dp(context, 8));
         bottomBar.setBackgroundColor(Color.argb(232, 13, 16, 21));
 
-        LinearLayout status = new LinearLayout(context);
+        status = new LinearLayout(context);
         status.setGravity(Gravity.CENTER_VERTICAL);
         pageLabel = Ui.text(context, context.getString(R.string.reader_page_label, 1, 1), 13, Ui.text(getContext()));
         pageLabel.setOnClickListener(view -> {
             keepChromeAwake();
-            listener.onVisualPageJump();
+            listener.onVisualPageJump(canvas.page());
         });
         pageLabel.setFocusable(true);
         pageLabel.setTooltipText(context.getString(R.string.reader_jump_to_page));
@@ -155,8 +157,11 @@ public final class ReaderScreen extends FrameLayout {
         retry.setOnClickListener(view -> listener.onRetryUnavailable());
         status.addView(retry);
         zoomLabel = Ui.text(context, context.getString(R.string.reader_fit_width), 13, Ui.accent(getContext()));
-        zoomLabel.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        zoomLabel.setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 4), 0);
+        zoomLabel.setGravity(Gravity.CENTER);
+        zoomLabel.setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 8), 0);
+        zoomLabel.setBackground(Ui.rounded(Ui.surfaceHigh(context), Ui.dp(context, 18), 0, 0));
+        zoomLabel.setCompoundDrawablesRelative(null, null,
+                Ui.icon(context, R.drawable.ic_chevron_down, 18, Ui.accent(context)), null);
         zoomLabel.setClickable(true);
         zoomLabel.setFocusable(true);
         zoomLabel.setContentDescription(context.getString(R.string.reader_page_fit_zoom_menu));
@@ -165,41 +170,14 @@ public final class ReaderScreen extends FrameLayout {
             listener.onFitMenu(view);
         });
         status.addView(zoomLabel, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(context, 36)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(context, 48)));
         bottomBar.addView(status);
 
-        seekBar = new SeekBar(context);
+        seekBar = new PageSlider(context);
         seekBar.setMax(0);
         seekBar.setContentDescription(context.getString(R.string.reader_page_slider));
-        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) {
-                    selectedSeekPage = progress;
-                    setPageLabel(getResources().getString(
-                            R.string.reader_page_label, progress + 1, pageCount));
-                    requestPagePreview(progress);
-                }
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-                handler.removeCallbacks(hideChrome);
-                seekTracking = true;
-                requestPagePreview(seekBar.getProgress());
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                seekTracking = false;
-                listener.onPagePreviewCancelled();
-                hidePagePreview();
-                if (!updatingSeek) listener.onSeek(selectedSeekPage);
-                keepChromeAwake();
-            }
-        });
         bottomBar.addView(seekBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(context, 36)));
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(context, 48)));
 
         LinearLayout controls = new LinearLayout(context);
         navigationControls = controls;
@@ -218,12 +196,15 @@ public final class ReaderScreen extends FrameLayout {
         modeLabel.setBackground(Ui.rounded(Ui.surfaceHigh(getContext()), Ui.dp(context, 18), 0, 0));
         modeLabel.setContentDescription(context.getString(R.string.reader_choose_layout));
         modeLabel.setMaxLines(2);
+        modeLabel.setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 6), 0);
+        modeLabel.setCompoundDrawablesRelative(null, null,
+                Ui.icon(context, R.drawable.ic_chevron_down, 18, Ui.text(context)), null);
         modeLabel.setOnClickListener(view -> {
             keepChromeAwake();
             listener.onLayoutMenu(view);
         });
         LinearLayout.LayoutParams modeParams = new LinearLayout.LayoutParams(
-                Ui.dp(context, 148), Ui.dp(context, 44));
+                Ui.dp(context, 148), Ui.dp(context, 48));
         modeParams.leftMargin = Ui.dp(context, 8);
         modeParams.rightMargin = Ui.dp(context, 8);
         controls.addView(modeLabel, modeParams);
@@ -236,63 +217,37 @@ public final class ReaderScreen extends FrameLayout {
         controls.addView(next, new LinearLayout.LayoutParams(0, Ui.dp(context, 52), 1f));
         bottomBar.addView(controls);
 
+        pickerFooter = new LinearLayout(context);
+        pickerFooter.setGravity(Gravity.CENTER_VERTICAL);
+        pickerFooter.setVisibility(GONE);
+        selectionLabel = Ui.text(context, "", 13, Ui.text(context));
+        pickerFooter.addView(selectionLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView typeNumber = Ui.text(context, context.getString(R.string.reader_jump_enter_number), 14, Ui.accent(context));
+        typeNumber.setGravity(Gravity.CENTER);
+        typeNumber.setMaxLines(2);
+        typeNumber.setFocusable(true);
+        typeNumber.setOnClickListener(v -> finishNavigation(enterNumber));
+        pickerFooter.addView(typeNumber, new LinearLayout.LayoutParams(0, Ui.dp(context, 52), 1.15f));
+        bottomBar.addView(pickerFooter);
+
+
         FrameLayout.LayoutParams bottomParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         addView(bottomBar, bottomParams);
 
-        previewCard = new LinearLayout(context);
-        previewCard.setOrientation(LinearLayout.VERTICAL);
-        previewCard.setPadding(
-                Ui.dp(context, 8), Ui.dp(context, 8), Ui.dp(context, 8), Ui.dp(context, 6));
-        previewCard.setBackground(Ui.rounded(
-                Ui.surfaceHigh(getContext()), Ui.dp(context, 14), Ui.accent(getContext()), Ui.dp(context, 1)));
-        previewCard.setElevation(Ui.dp(context, 14));
-        previewCard.setVisibility(INVISIBLE);
-        previewCard.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-
-        FrameLayout imageFrame = new FrameLayout(context);
-        imageFrame.setBackground(Ui.rounded(
-                Ui.background(getContext()), Ui.dp(context, 9), 0, 0));
-        previewImage = new ImageView(context);
-        previewImage.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        imageFrame.addView(previewImage, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        previewLoading = new ProgressBar(context);
-        FrameLayout.LayoutParams loadingParams = new FrameLayout.LayoutParams(
-                Ui.dp(context, 32), Ui.dp(context, 32), Gravity.CENTER);
-        imageFrame.addView(previewLoading, loadingParams);
-        previewUnavailable = Ui.text(
-                context, context.getString(R.string.reader_preview_unavailable), 11, Ui.textMuted(getContext()));
-        previewUnavailable.setGravity(Gravity.CENTER);
-        previewUnavailable.setPadding(Ui.dp(context, 6), 0, Ui.dp(context, 6), 0);
-        previewUnavailable.setVisibility(GONE);
-        imageFrame.addView(previewUnavailable, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER));
-        previewCard.addView(imageFrame, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(context, 144)));
-        previewLabel = Ui.text(
-                context, context.getString(R.string.reader_page_label, 1, 1), 12, Ui.text(getContext()));
-        previewLabel.setGravity(Gravity.CENTER);
-        Ui.bold(previewLabel);
-        previewCard.addView(previewLabel, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(context, 30)));
-
-        FrameLayout.LayoutParams previewParams = new FrameLayout.LayoutParams(
-                Ui.dp(context, 128), ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.START);
-        previewParams.leftMargin = Ui.dp(context, 8);
-        previewParams.bottomMargin = Ui.dp(context, 148);
-        addView(previewCard, previewParams);
+        bottomBar.setOnClickListener(v -> dismissPageNavigation());
+        bottomBar.setFocusable(false);
+        bottomBar.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
 
         setOnApplyWindowInsetsListener((view, insets) -> {
-            topBar.setPadding(Ui.dp(context, 4),
-                    Ui.dp(context, 4) + insets.getSystemWindowInsetTop(),
-                    Ui.dp(context, 4), Ui.dp(context, 4));
-            bottomBar.setPadding(Ui.dp(context, 10), Ui.dp(context, 8), Ui.dp(context, 10),
-                    Ui.dp(context, 8) + insets.getSystemWindowInsetBottom());
-            if (seekTracking) post(this::positionPagePreview);
+            insetTop = insets.getSystemWindowInsetTop();
+            insetLeft = insets.getSystemWindowInsetLeft();
+            insetRight = insets.getSystemWindowInsetRight();
+            topBar.setPadding(Ui.dp(context, 4) + insetLeft, Ui.dp(context, 4) + insetTop,
+                    Ui.dp(context, 4) + insetRight, Ui.dp(context, 4));
+            bottomBar.setPadding(Ui.dp(context, 10) + insetLeft, Ui.dp(context, 8),
+                    Ui.dp(context, 10) + insetRight, Ui.dp(context, 8) + insets.getSystemWindowInsetBottom());
+            if (navigator != null) positionNavigator();
             return insets;
         });
         hideChrome = this::hideChromeNow;
@@ -314,15 +269,15 @@ public final class ReaderScreen extends FrameLayout {
             return;
         }
         pageCount = Math.max(1, count);
+        currentPage = page;
+        currentEnd = pageEnd;
+        if (navigator != null) return;
         setPageLabel(pageEnd > page
                 ? getResources().getString(
                         R.string.reader_page_range_label, page + 1, pageEnd + 1, pageCount)
                 : getResources().getString(R.string.reader_page_label, page + 1, pageCount));
-        updatingSeek = true;
         seekBar.setMax(Math.max(0, pageCount - 1));
         seekBar.setProgress(Math.max(0, Math.min(page, pageCount - 1)));
-        selectedSeekPage = page;
-        updatingSeek = false;
     }
 
     public void updateZoom(String mode, float zoom, boolean gesturesLocked) {
@@ -345,12 +300,15 @@ public final class ReaderScreen extends FrameLayout {
     }
 
     public void updateMode(String readingMode) {
-        int label = switch (readingMode) {
+        modeLabel.setText(layoutLabel(readingMode));
+    }
+
+    public static int layoutLabel(String readingMode) {
+        return switch (readingMode) {
             case ComicCanvasView.CONTINUOUS -> R.string.reader_layout_continuous;
             case ComicCanvasView.SPREAD -> R.string.reader_layout_spread;
             default -> R.string.reader_layout_single;
         };
-        modeLabel.setText(label);
     }
 
     public void updateBookmark(boolean bookmarked) {
@@ -378,7 +336,7 @@ public final class ReaderScreen extends FrameLayout {
 
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
         float scale = Math.max(1f, getResources().getConfiguration().fontScale);
-        issueInfo.setVisibility(hasIssueDetails && MeasureSpec.getSize(widthSpec) >= Ui.dp(getContext(), 360 * scale)
+        issueInfo.setVisibility(hasIssueDetails && MeasureSpec.getSize(widthSpec) - insetLeft - insetRight >= Ui.dp(getContext(), 360 * scale)
                 ? VISIBLE : GONE);
         super.onMeasure(widthSpec, heightSpec);
     }
@@ -395,7 +353,7 @@ public final class ReaderScreen extends FrameLayout {
         pageLabel.setFocusable(!value);
         pageLabel.setTooltipText(value ? null : getResources().getText(R.string.reader_jump_to_page));
         if (value) {
-            dismissPagePreview();
+            dismissPageNavigation();
             setPageLabel(getResources().getText(R.string.comic_status_unavailable));
         }
     }
@@ -410,27 +368,145 @@ public final class ReaderScreen extends FrameLayout {
         navigationControls.setLayoutDirection(direction);
         previousButton.setText(value ? "›" : "‹");
         nextButton.setText(value ? "‹" : "›");
-        positionPagePreview();
     }
 
-    public void showPagePreview(int page, Bitmap bitmap) {
-        if (!seekTracking || page != previewPage || bitmap == null || bitmap.isRecycled()) return;
-        previewImage.setImageBitmap(bitmap);
-        previewLoading.setVisibility(GONE);
-        previewUnavailable.setVisibility(GONE);
+    public boolean navigating() { return navigator != null; }
+
+    public void showPageNavigation(int page, int count, PagePreviewLoader previews,
+            IntConsumer onJump, IntConsumer onEnterNumber) {
+        if (unavailable || navigator != null || count < 1) return;
+        if (!chromeVisible) showChrome();
+        handler.removeCallbacks(hideChrome);
+        jump = onJump;
+        enterNumber = onEnterNumber;
+        navigator = new PageNavigator(getContext(), getWidth() - insetLeft - insetRight,
+                page, count, rightToLeft, !seekBar.directDrag(), previews,
+                this::selectPage, () -> finishNavigation(jump),
+                this::dismissPageNavigation);
+        canvas.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        topBar.setVisibility(INVISIBLE);
+        status.setVisibility(INVISIBLE);
+        navigationControls.setVisibility(GONE);
+        pickerFooter.setVisibility(VISIBLE);
+        addView(navigator);
+        positionNavigator();
+        selectPage(page);
     }
 
-    public void showPagePreviewUnavailable(int page) {
-        if (!seekTracking || page != previewPage) return;
-        previewImage.setImageDrawable(null);
-        previewLoading.setVisibility(GONE);
-        previewUnavailable.setVisibility(VISIBLE);
+    private void positionNavigator() {
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        // The footer replaces the navigation buttons at the same height, keeping the track fixed.
+        params.bottomMargin = seekBar.getLayoutParams().height + previousButton.getLayoutParams().height + bottomBar.getPaddingBottom();
+        navigator.setPadding(insetLeft + Ui.dp(getContext(), 8), insetTop + Ui.dp(getContext(), 6),
+                insetRight + Ui.dp(getContext(), 8), Ui.dp(getContext(), 6));
+        navigator.setLayoutParams(params);
     }
 
-    public void dismissPagePreview() {
-        seekTracking = false;
-        listener.onPagePreviewCancelled();
-        hidePagePreview();
+    private void selectPage(int page) {
+        if (navigator == null) return;
+        navigator.select(page);
+        seekBar.setProgress(navigator.selected());
+        selectionLabel.setText(getResources().getString(R.string.reader_page_label, navigator.selected() + 1, pageCount));
+    }
+
+    private void finishNavigation(IntConsumer action) {
+        if (navigator == null) return;
+        int target = navigator.selected();
+        dismissPageNavigation();
+        action.accept(target);
+    }
+
+    public boolean dismissPageNavigation() {
+        if (navigator == null) return false;
+        navigator.close();
+        removeView(navigator);
+        navigator = null;
+        jump = null;
+        enterNumber = null;
+        canvas.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        topBar.setVisibility(chromeVisible ? VISIBLE : INVISIBLE);
+        status.setVisibility(VISIBLE);
+        navigationControls.setVisibility(VISIBLE);
+        pickerFooter.setVisibility(GONE);
+        updatePosition(currentPage, currentEnd, pageCount);
+        keepChromeAwake();
+        return true;
+    }
+
+    /** Keep the original SeekBar as the touch target even when its preview is expanded. */
+    private final class PageSlider extends SeekBar implements SeekBar.OnSeekBarChangeListener {
+        private final int slop;
+        private float startX;
+        private boolean dragging;
+        private boolean cancelled;
+        private boolean tracking;
+        private boolean startedInPicker;
+        private int initialPage;
+
+        PageSlider(Context context) {
+            super(context);
+            slop = ViewConfiguration.get(context).getScaledTouchSlop();
+            setOnSeekBarChangeListener(this);
+            setOnClickListener(v -> {
+                if (navigating()) finishNavigation(jump);
+                else listener.onVisualPageJump(getProgress());
+            });
+        }
+
+        boolean directDrag() {
+            return tracking && dragging && !startedInPicker;
+        }
+
+        @Override public boolean performClick() {
+            if (!isEnabled()) return false;
+            return super.performClick();
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                startX = event.getX();
+                dragging = false;
+                cancelled = false;
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                cancelled = true;
+            } else if (!dragging && Math.abs(event.getX() - startX) > slop) {
+                dragging = true;
+                if (directDrag()) listener.onVisualPageJump(getProgress());
+            }
+            boolean handled = super.onTouchEvent(event);
+            if (handled && isEnabled() && action == MotionEvent.ACTION_UP && !dragging && !startedInPicker) {
+                performClick();
+            }
+            return handled;
+        }
+
+        @Override public void onStartTrackingTouch(SeekBar bar) {
+            tracking = true;
+            startedInPicker = navigating();
+            initialPage = getProgress();
+            handler.removeCallbacks(hideChrome);
+        }
+
+        @Override public void onProgressChanged(SeekBar bar, int page, boolean fromUser) {
+            if (!fromUser || unavailable) return;
+            if (navigating()) selectPage(page);
+            else if (!tracking) listener.onVisualPageJump(page);
+        }
+
+        @Override public void onStopTrackingTouch(SeekBar bar) {
+            tracking = false;
+            if (!navigating()) {
+                if (cancelled || dragging || startedInPicker) setProgress(currentPage);
+                keepChromeAwake();
+            } else if (cancelled) {
+                if (startedInPicker) selectPage(initialPage);
+                else dismissPageNavigation();
+            } else if (!startedInPicker && dragging) {
+                finishNavigation(jump);
+            }
+        }
     }
 
     public void toggleChrome() {
@@ -457,13 +533,13 @@ public final class ReaderScreen extends FrameLayout {
 
     public void keepChromeAwake() {
         handler.removeCallbacks(hideChrome);
-        if (chromeVisible && preferences.autoHideControls()) {
+        if (chromeVisible && !navigating() && preferences.autoHideControls()) {
             handler.postDelayed(hideChrome, 3500L);
         }
     }
 
     private void hideChromeNow() {
-        if (!chromeVisible) return;
+        if (!chromeVisible || navigating()) return;
         chromeVisible = false;
         topBar.animate().cancel();
         bottomBar.animate().cancel();
@@ -472,77 +548,5 @@ public final class ReaderScreen extends FrameLayout {
         bottomBar.animate().alpha(0f).translationY(bottomBar.getHeight() * 0.25f)
                 .setDuration(170).withEndAction(() -> bottomBar.setVisibility(INVISIBLE)).start();
         listener.onChromeVisibilityChanged(false);
-    }
-
-    private void requestPagePreview(int page) {
-        if (!seekTracking || page == previewPage) return;
-        previewPage = page;
-        previewImage.setImageDrawable(null);
-        previewLoading.setVisibility(VISIBLE);
-        previewUnavailable.setVisibility(GONE);
-        previewLabel.setText(getResources().getString(
-                R.string.reader_page_label, page + 1, pageCount));
-        positionPagePreview();
-
-        previewCard.animate().cancel();
-        if (previewCard.getVisibility() != VISIBLE) {
-            previewCard.setAlpha(0f);
-            previewCard.setScaleX(0.94f);
-            previewCard.setScaleY(0.94f);
-            previewCard.setVisibility(VISIBLE);
-            previewCard.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                    .setDuration(120).start();
-        } else {
-            previewCard.setAlpha(1f);
-            previewCard.setScaleX(1f);
-            previewCard.setScaleY(1f);
-        }
-        listener.onPagePreviewRequested(page);
-    }
-
-    private void hidePagePreview() {
-        previewPage = -1;
-        previewCard.animate().cancel();
-        previewCard.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f)
-                .setDuration(110)
-                .withEndAction(() -> {
-                    if (seekTracking) return;
-                    previewCard.setVisibility(INVISIBLE);
-                    previewImage.setImageDrawable(null);
-                    previewLoading.setVisibility(GONE);
-                    previewUnavailable.setVisibility(GONE);
-                })
-                .start();
-    }
-
-    private void positionPagePreview() {
-        if (!seekTracking) return;
-        if (getWidth() <= 0 || seekBar.getWidth() <= 0 || bottomBar.getHeight() <= 0) {
-            post(this::positionPagePreview);
-            return;
-        }
-        FrameLayout.LayoutParams params =
-                (FrameLayout.LayoutParams) previewCard.getLayoutParams();
-        int trackWidth = Math.max(1,
-                seekBar.getWidth() - seekBar.getPaddingLeft() - seekBar.getPaddingRight());
-        float ratio = seekBar.getMax() <= 0
-                ? 0.5f : (float) selectedSeekPage / seekBar.getMax();
-        if (rightToLeft) ratio = 1f - ratio;
-        int[] rootLocation = new int[2];
-        int[] seekLocation = new int[2];
-        getLocationInWindow(rootLocation);
-        seekBar.getLocationInWindow(seekLocation);
-        float thumbCenter = seekLocation[0] - rootLocation[0] + seekBar.getPaddingLeft() +
-                trackWidth * ratio;
-        int side = Ui.dp(getContext(), 8);
-        int left = Math.round(thumbCenter - params.width / 2f);
-        left = Math.max(side, Math.min(
-                Math.max(side, getWidth() - params.width - side), left));
-        int bottomMargin = bottomBar.getHeight() + Ui.dp(getContext(), 8);
-        if (params.bottomMargin != bottomMargin) {
-            params.bottomMargin = bottomMargin;
-            previewCard.setLayoutParams(params);
-        }
-        previewCard.setX(left);
     }
 }

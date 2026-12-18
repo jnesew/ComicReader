@@ -9,6 +9,7 @@ import io.github.jnesew.comicviewer.model.ComicMetadata;
 import io.github.jnesew.comicviewer.R;
 import io.github.jnesew.comicviewer.document.ComicDocument;
 import io.github.jnesew.comicviewer.document.DocumentInfo;
+import io.github.jnesew.comicviewer.document.DocumentPageIndex;
 import io.github.jnesew.comicviewer.model.PageInfo;
 import io.github.jnesew.comicviewer.model.SeriesMetadata;
 import io.github.jnesew.comicviewer.util.CacheKey;
@@ -20,7 +21,6 @@ import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -29,7 +29,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
@@ -52,11 +51,8 @@ public final class ComicArchive implements ComicDocument {
     private final boolean rightToLeft;
     private final SeriesMetadata seriesMetadata;
     private final ComicMetadata metadata;
-    private final AtomicReferenceArray<PageInfo> pageInfo;
-    private final boolean[] indexed;
-    private final List<PageInfo> pagesView;
+    private final DocumentPageIndex pageIndex;
     private volatile boolean indexComplete;
-    private volatile int indexedPages;
     private volatile boolean closed;
 
     private ComicArchive(
@@ -71,9 +67,7 @@ public final class ComicArchive implements ComicDocument {
             SeriesMetadata seriesMetadata,
             String parsedTitle,
             ComicMetadata metadata,
-            List<PageInfo> initialPages,
-            boolean[] indexed,
-            int indexedPages,
+            DocumentPageIndex pageIndex,
             boolean indexComplete) {
         this.metadata = metadata;
         this.uri = uri;
@@ -89,24 +83,8 @@ public final class ComicArchive implements ComicDocument {
         this.coverName = coverName == null || coverName.isEmpty() ? pageNames.get(0) : coverName;
         this.rightToLeft = rightToLeft;
         this.seriesMetadata = seriesMetadata == null ? SeriesMetadata.EMPTY : seriesMetadata;
-        this.pageInfo = new AtomicReferenceArray<>(initialPages.size());
-        for (int index = 0; index < initialPages.size(); index++) {
-            this.pageInfo.set(index, initialPages.get(index));
-        }
-        this.indexed = indexed;
-        this.indexedPages = indexedPages;
+        this.pageIndex = pageIndex;
         this.indexComplete = indexComplete;
-        this.pagesView = Collections.unmodifiableList(new AbstractList<>() {
-            @Override
-            public PageInfo get(int index) {
-                return ComicArchive.this.pageInfo.get(index);
-            }
-
-            @Override
-            public int size() {
-                return ComicArchive.this.pageInfo.length();
-            }
-        });
     }
 
     public static ComicArchive open(
@@ -200,28 +178,20 @@ public final class ComicArchive implements ComicDocument {
             boolean cacheValid = fingerprintMatches(
                     document, cachedDocumentSize, cachedDocumentModified) &&
                     cachedIndexMatches(cachedPages, names);
-            ArrayList<PageInfo> initial = new ArrayList<>(names.size());
-            boolean[] indexed = new boolean[names.size()];
-            int indexedCount;
+            DocumentPageIndex pageIndex;
             if (cacheValid) {
-                initial.addAll(cachedPages);
-                Arrays.fill(indexed, true);
-                indexedCount = names.size();
+                pageIndex = DocumentPageIndex.cached(cachedPages);
             } else {
                 int target = clamp(preferredPage, 0, names.size() - 1);
                 PageInfo targetInfo = decodePageInfo(
                         context, zipFile, names.get(target));
-                for (String name : names) {
-                    initial.add(new PageInfo(name, targetInfo.width, targetInfo.height, false));
-                }
-                initial.set(target, targetInfo);
-                indexed[target] = true;
-                indexedCount = 1;
+                pageIndex = DocumentPageIndex.provisional(names.size(), target, targetInfo,
+                        i -> new PageInfo(names.get(i), targetInfo.width, targetInfo.height, false));
             }
             update(callback, context.getString(R.string.reader_ready));
             return new ComicArchive(uri, document, zipFile, descriptor, cachedArchive,
                     names, coverName, rightToLeft, seriesMetadata, parsedTitle, metadata,
-                    initial, indexed, indexedCount, cacheValid);
+                    pageIndex, cacheValid);
         } catch (LimitExceededException exception) {
             closeQuietly(zipFile, descriptor);
             deleteQuietly(cachedArchive);
@@ -252,24 +222,17 @@ public final class ComicArchive implements ComicDocument {
         for (int index = 0; index < count(); index++) {
             if (Thread.currentThread().isInterrupted() || callback.isCancelled()) return;
             ensureOpen();
-            if (!indexed[index]) {
+            if (!pageIndex.indexed(index)) {
                 try {
                     PageInfo decoded = decodePageInfo(context, zipFile, pageNames.get(index));
-                    pageInfo.set(index, decoded);
-                    indexed[index] = true;
-                    indexedPages++;
+                    pageIndex.publish(index, decoded);
                 } catch (IOException | RuntimeException exception) {
                     if (Thread.currentThread().isInterrupted() || callback.isCancelled() || closed) return;
                     if (failure == null) failure = exception instanceof IOException io ? io
                             : new IOException("Android could not inspect this page.", exception);
                 }
             }
-            if (index == 0 || index % 12 == 0 || index == count() - 1) {
-                update(progress, context.getString(
-                        R.string.reader_reading_page_information, index + 1, count()));
-                callback.onProgress(indexedPages, count());
-                callback.onPagesUpdated();
-            }
+            pageIndex.reportProgress(index, context, progress, callback);
         }
         if (Thread.currentThread().isInterrupted() || callback.isCancelled()) return;
         if (failure != null) throw failure;
@@ -304,12 +267,12 @@ public final class ComicArchive implements ComicDocument {
 
     @Override
     public int count() {
-        return pageInfo.length();
+        return pageIndex.size();
     }
 
     @Override
     public int indexedPages() {
-        return indexedPages;
+        return pageIndex.indexedCount();
     }
 
     @Override
@@ -332,19 +295,17 @@ public final class ComicArchive implements ComicDocument {
 
     @Override
     public List<PageInfo> pages() {
-        return pagesView;
+        return pageIndex.view();
     }
 
     @Override
     public List<PageInfo> snapshotPages() {
-        ArrayList<PageInfo> result = new ArrayList<>(count());
-        for (int index = 0; index < count(); index++) result.add(pageInfo.get(index));
-        return result;
+        return pageIndex.snapshot();
     }
 
     @Override
     public PageInfo page(int index) {
-        return pageInfo.get(index);
+        return pageIndex.get(index);
     }
 
     @Override

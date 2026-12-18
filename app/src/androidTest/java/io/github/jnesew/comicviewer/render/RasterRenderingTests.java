@@ -159,42 +159,49 @@ public final class RasterRenderingTests {
     }
 
     public static void samplingTransitions(Instrumentation instrumentation) {
-        // A split viewport reduces the full first page to sample 2. A single-page viewport
-        // chooses sample 1. Both changes must draw cached pixels before new tiles arrive.
-        try (Fixture fixture = new Fixture(instrumentation)) {
+        // A budget reduction sticks when returning from split to single. An actual change
+        // in zoom target, however, must immediately draw the previous level in both directions.
+        RenderMetrics metrics = new RenderMetrics();
+        metrics.start(SystemClock.elapsedRealtimeNanos());
+        try (Fixture fixture = new Fixture(instrumentation, RenderTuning.READER, metrics)) {
             fixture.awaitReady(split(), FIRST, SECOND);
             fixture.draw(single(0));
-            check(fixture.white(FIRST), "Coarser-to-finer transition exposed placeholders");
+            check(metrics.missingFraction() == 0 && fixture.white(FIRST),
+                    "Removing the second page discarded the retained resolution");
         }
-        try (Fixture fixture = new Fixture(instrumentation)) {
-            fixture.awaitReady(single(0), FIRST);
-            fixture.draw(split());
-            check(fixture.white(FIRST), "Finer-to-coarser transition exposed placeholders");
+        RectF half = new RectF(0, 0, 540, DISPLAY_HEIGHT / 2);
+        RectF interior = new RectF(2, 2, 538, half.bottom - 2);
+        List<TileRenderer.PageRequest> smaller = List.of(new TileRenderer.PageRequest(0, half, half));
+        checkTransition(instrumentation, smaller, interior, single(0), FIRST);
+        checkTransition(instrumentation, single(0), FIRST, smaller, interior);
+    }
+
+    private static void checkTransition(Instrumentation instrumentation,
+            List<TileRenderer.PageRequest> from, RectF before,
+            List<TileRenderer.PageRequest> to, RectF after) {
+        RenderMetrics metrics = new RenderMetrics();
+        metrics.start(SystemClock.elapsedRealtimeNanos());
+        try (Fixture fixture = new Fixture(instrumentation, RenderTuning.READER, metrics)) {
+            fixture.awaitReady(from, before);
+            java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+            fixture.shared.scheduler().execute(fixture.renderer, new RenderScheduler.Work(0) {
+                @Override public void run() {
+                    try { release.await(5, java.util.concurrent.TimeUnit.SECONDS); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                }
+            });
+            try {
+                fixture.draw(to);
+                check(metrics.missingFraction() > .99, "Fixture did not change resolution");
+                check(metrics.uncoveredFraction() < .00001 && fixture.white(after),
+                        "Cached fallback left exposed pixels during a scale change");
+            } finally { release.countDown(); }
+            fixture.awaitReady(to, after);
         }
     }
 
     public static void fallbackCoverageMetrics(Instrumentation instrumentation) {
         RenderMetrics metrics = new RenderMetrics();
-        try (Fixture fixture = new Fixture(instrumentation, RenderTuning.READER, metrics)) {
-            fixture.awaitReady(split(), FIRST, SECOND);
-            metrics.start(SystemClock.elapsedRealtimeNanos());
-            fixture.draw(single(0));
-            check(fixture.white(FIRST), "Coarse fallback did not cover the finer request");
-            check(metrics.missingFraction() > 0, "Fixture did not exercise missing exact tiles");
-            check(metrics.uncoveredFraction() < .00001, "Covered coarse pixels were counted as dark placeholders");
-        }
-        metrics = new RenderMetrics();
-        try (Fixture fixture = new Fixture(instrumentation, RenderTuning.READER, metrics)) {
-            fixture.awaitReady(single(0), FIRST);
-            metrics.start(SystemClock.elapsedRealtimeNanos());
-            List<TileRenderer.PageRequest> smaller = List.of(new TileRenderer.PageRequest(0,
-                    new RectF(0, 0, 540, DISPLAY_HEIGHT / 2), new RectF(0, 0, 540, DISPLAY_HEIGHT / 2)));
-            fixture.draw(smaller);
-            check(fixture.white(new RectF(2, 2, 538, DISPLAY_HEIGHT / 2 - 2)), "Fine tiles did not cover the coarser request");
-            check(metrics.missingFraction() > 0, "Fixture did not exercise finer cached coverage");
-            check(metrics.uncoveredFraction() < .00001, "Fine fallback coverage was double-counted or lost");
-        }
-        metrics = new RenderMetrics();
         Bitmap coarse = Bitmap.createBitmap(768, 768, Bitmap.Config.ARGB_8888);
         Bitmap fine = Bitmap.createBitmap(768, 768, Bitmap.Config.ARGB_8888);
         coarse.eraseColor(Color.WHITE); fine.eraseColor(Color.WHITE);
@@ -269,7 +276,7 @@ public final class RasterRenderingTests {
             long deadline = SystemClock.elapsedRealtime() + 10_000L;
             do {
                 draw(requests);
-                boolean ready = true;
+                boolean ready = metrics == null || metrics.missingFraction() == 0;
                 for (RectF area : areas) ready &= white(area);
                 if (ready) return;
                 SystemClock.sleep(20L);

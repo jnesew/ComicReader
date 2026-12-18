@@ -8,7 +8,12 @@ public final class ReaderDefaults {
 
     private ReaderDefaults() { }
 
-    public static String layout(String saved, boolean overridden, String globalDefault) {
+    public static String layout(ReadingProgress issue, String globalDefault) {
+        return layout(issue.readingMode, issue.readingModeOverride,
+                issue.seriesId > 0 && !issue.seriesLayout.isEmpty() ? issue.seriesLayout : globalDefault);
+    }
+
+    static String layout(String saved, boolean overridden, String globalDefault) {
         return normalizeLayout(overridden ? saved : globalDefault);
     }
 
