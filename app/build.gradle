@@ -93,18 +93,21 @@ android {
             debuggable = false
             matchingFallbacks = ['release']
         }
-        renderBench {
-            initWith release
-            applicationIdSuffix '.renderbench'
-            versionNameSuffix ''
-            signingConfig = signingConfigs.debug
-            debuggable = false
-            matchingFallbacks = ['release']
-            def source = providers.gradleProperty('renderBenchSource').orElse('unknown').get()
-            if (!(source ==~ /(?:[0-9a-f]{7,40}(?:-dirty)?|unknown)/)) {
-                throw new GradleException('renderBenchSource must be a Git revision with an optional -dirty suffix')
+        ['renderBench', 'importBench'].each { bench ->
+            create(bench) {
+                initWith release
+                applicationIdSuffix '.' + bench.toLowerCase(Locale.ROOT)
+                versionNameSuffix ''
+                signingConfig = signingConfigs.debug
+                debuggable = false
+                matchingFallbacks = ['release']
+                def property = bench + 'Source'
+                def source = providers.gradleProperty(property).orElse('unknown').get()
+                if (!(source ==~ /(?:[0-9a-f]{7,40}(?:-dirty)?|unknown)/)) {
+                    throw new GradleException(property + ' must be a Git revision with an optional -dirty suffix')
+                }
+                buildConfigField 'String', 'BENCH_SOURCE', '"' + source + '"'
             }
-            buildConfigField 'String', 'BENCH_SOURCE', '"' + source + '"'
         }
     }
 
@@ -138,7 +141,8 @@ androidComponents {
             output.versionCode.set(providers.gradleProperty('comicViewerReaderTestVersionCode').map { it.toInteger() })
         }
     }
-    onVariants(selector().withBuildType('renderBench')) { variant ->
+    onVariants(selector().all()) { variant ->
+        if (!(variant.buildType in ['renderBench', 'importBench'])) return
         variant.outputs.each { output ->
             output.versionName.set(providers.gradleProperty('comicViewerBenchVersionName'))
             output.versionCode.set(providers.gradleProperty('comicViewerBenchVersionCode').map { it.toInteger() })

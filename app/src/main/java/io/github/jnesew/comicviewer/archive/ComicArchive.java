@@ -3,7 +3,11 @@ package io.github.jnesew.comicviewer.archive;
 import android.content.Context;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.StructStat;
 
 import io.github.jnesew.comicviewer.model.ComicMetadata;
 import io.github.jnesew.comicviewer.R;
@@ -22,28 +26,22 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 
 /** Random-access CBZ or image-page EPUB session with progressive background indexing. */
 public final class ComicArchive implements ComicDocument {
-    private static final Set<String> IMAGE_EXTENSIONS = new HashSet<>(Arrays.asList(
-            ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"));
-
     private final Uri uri;
     private final String key;
     private final String title;
     private final long documentSize;
     private final long documentModified;
-    private final ZipFile zipFile;
+    private final ArchiveEntries zipFile;
     private final ParcelFileDescriptor descriptor;
     private final File cachedArchive;
     private final List<String> pageNames;
@@ -58,7 +56,7 @@ public final class ComicArchive implements ComicDocument {
     private ComicArchive(
             Uri uri,
             DocumentInfo document,
-            ZipFile zipFile,
+            ArchiveEntries zipFile,
             ParcelFileDescriptor descriptor,
             File cachedArchive,
             List<String> pageNames,
@@ -102,27 +100,41 @@ public final class ComicArchive implements ComicDocument {
 
         ParcelFileDescriptor descriptor = null;
         File cachedArchive = null;
-        ZipFile zipFile = null;
+        ArchiveEntries zipFile = null;
         try {
             InputLimits.validateDocumentSize(document.size);
             descriptor = resolver.openFileDescriptor(uri, "r");
             if (descriptor != null) {
                 long descriptorSize = descriptor.getStatSize();
                 InputLimits.validateDocumentSize(descriptorSize);
-                if (descriptorSize < 0L) {
+                boolean compareCopy = !epubExpected && callback != null && callback.copyArchiveForComparison();
+                if (callback != null) callback.checkpoint("descriptor_ready");
+                if (!epubExpected && !compareCopy && descriptorSize > 0) {
+                    DescriptorZip.Reader reader = positionedReader(descriptor, descriptorSize,
+                            context.getString(R.string.error_archive_changed));
+                    if (reader != null) {
+                        DescriptorZip direct = new DescriptorZip(reader, descriptorSize);
+                        // ZIPs without an EPUB suffix may still be EPUBs. Leave those to EpubParser.
+                        if (direct.getEntry("META-INF/container.xml") == null) {
+                            zipFile = direct;
+                        } else direct.close();
+                    }
+                }
+                if (zipFile == null && !compareCopy && descriptorSize >= 0) {
+                    try {
+                        zipFile = new ArchiveEntries.Platform(new ZipFile("/proc/self/fd/" + descriptor.getFd()));
+                    } catch (IOException ignored) {
+                        // A read grant need not permit reopening the descriptor by path.
+                    }
+                }
+                if (zipFile == null) {
                     descriptor.close();
                     descriptor = null;
-                } else {
-                    try {
-                        zipFile = new ZipFile("/proc/self/fd/" + descriptor.getFd());
-                    } catch (IOException ignored) {
-                        descriptor.close();
-                        descriptor = null;
-                    }
                 }
             }
 
             if (zipFile == null) {
+                if (callback != null) callback.checkpoint("copy_start");
                 update(callback, context.getString(R.string.reader_preparing_archive));
                 File archiveCache = new File(context.getCacheDir(), "archive_sessions");
                 if (!archiveCache.exists() && !archiveCache.mkdirs()) {
@@ -139,9 +151,18 @@ public final class ComicArchive implements ComicDocument {
                             context.getString(R.string.error_archive_cache_replace),
                             context.getString(R.string.error_archive_cache_finish));
                 }
-                zipFile = new ZipFile(cachedArchive);
+                if (callback != null) callback.checkpoint("copy_ready");
+                zipFile = new ArchiveEntries.Platform(new ZipFile(cachedArchive));
             }
-            InputLimits.validateArchive(zipFile);
+            if (callback != null) {
+                callback.checkpoint("zip_ready");
+                callback.archiveAccess(cachedArchive != null ? "copy" :
+                        zipFile instanceof DescriptorZip ? "direct" : "platform",
+                        cachedArchive == null ? 0L : cachedArchive.length());
+            }
+            ZipFile platform = zipFile instanceof ArchiveEntries.Platform source ? source.file() : null;
+            boolean isEpub = platform != null && EpubParser.looksLikeEpub(platform);
+            if (isEpub || epubExpected) InputLimits.validateArchive(platform);
 
             ArrayList<String> names;
             String coverName;
@@ -149,13 +170,12 @@ public final class ComicArchive implements ComicDocument {
             boolean rightToLeft = false;
             SeriesMetadata seriesMetadata = SeriesMetadata.EMPTY;
             ComicMetadata metadata = ComicMetadata.EMPTY;
-            boolean isEpub = EpubParser.looksLikeEpub(zipFile);
             if (epubExpected && !isEpub) {
                 throw new IOException(context.getString(R.string.error_invalid_epub));
             }
             if (isEpub) {
                 try {
-                    EpubParser.Result epub = EpubParser.parse(zipFile);
+                    EpubParser.Result epub = EpubParser.parse(platform);
                     names = new ArrayList<>(epub.pageNames);
                     coverName = epub.coverName;
                     parsedTitle = epub.title;
@@ -165,14 +185,15 @@ public final class ComicArchive implements ComicDocument {
                     throw epubError(context, exception);
                 }
             } else {
-                names = collectPages(zipFile);
-                coverName = names.isEmpty() ? "" : names.get(0);
-                metadata = ComicInfoParser.parseMetadata(zipFile);
+                CbzDirectory directory = scanCbz(zipFile, callback);
+                names = directory.pages();
+                metadata = ComicInfoParser.parseEntry(zipFile, directory.metadata());
                 seriesMetadata = metadata.series;
                 parsedTitle = metadata.title;
                 rightToLeft = metadata.manga == ComicMetadata.Manga.RIGHT_TO_LEFT;
-                if (!names.isEmpty()) coverName = names.get(metadata.coverPage(names.size()));
+                coverName = names.isEmpty() ? "" : names.get(metadata.coverPage(names.size()));
             }
+            if (callback != null) callback.checkpoint("metadata_ready");
             if (names.isEmpty()) throw new IOException(context.getString(R.string.error_no_pages));
 
             boolean cacheValid = fingerprintMatches(
@@ -188,6 +209,7 @@ public final class ComicArchive implements ComicDocument {
                 pageIndex = DocumentPageIndex.provisional(names.size(), target, targetInfo,
                         i -> new PageInfo(names.get(i), targetInfo.width, targetInfo.height, false));
             }
+            if (zipFile instanceof DescriptorZip direct) direct.verifySource();
             update(callback, context.getString(R.string.reader_ready));
             return new ComicArchive(uri, document, zipFile, descriptor, cachedArchive,
                     names, coverName, rightToLeft, seriesMetadata, parsedTitle, metadata,
@@ -215,6 +237,7 @@ public final class ComicArchive implements ComicDocument {
             Context context, ProgressCallback progress, IndexCallback callback) throws IOException {
         if (Thread.currentThread().isInterrupted() || callback.isCancelled()) return;
         if (indexComplete) {
+            if (zipFile instanceof DescriptorZip direct) direct.verifySource();
             callback.onComplete(snapshotPages());
             return;
         }
@@ -228,6 +251,8 @@ public final class ComicArchive implements ComicDocument {
                     pageIndex.publish(index, decoded);
                 } catch (IOException | RuntimeException exception) {
                     if (Thread.currentThread().isInterrupted() || callback.isCancelled() || closed) return;
+                    // A broken image can be skipped. A stale archive invalidates the entire index.
+                    if (zipFile instanceof DescriptorZip direct) direct.checkOpen();
                     if (failure == null) failure = exception instanceof IOException io ? io
                             : new IOException("Android could not inspect this page.", exception);
                 }
@@ -236,6 +261,7 @@ public final class ComicArchive implements ComicDocument {
         }
         if (Thread.currentThread().isInterrupted() || callback.isCancelled()) return;
         if (failure != null) throw failure;
+        if (zipFile instanceof DescriptorZip direct) direct.verifySource();
         indexComplete = true;
         callback.onComplete(snapshotPages());
     }
@@ -356,7 +382,7 @@ public final class ComicArchive implements ComicDocument {
         if (closed) throw new IOException("The archive has been closed.");
     }
 
-    private static PageInfo decodePageInfo(Context context, ZipFile zipFile, String name)
+    private static PageInfo decodePageInfo(Context context, ArchiveEntries zipFile, String name)
             throws IOException {
         ZipEntry entry = zipFile.getEntry(name);
         if (entry == null) throw new IOException(context.getString(R.string.error_page_missing));
@@ -375,26 +401,39 @@ public final class ComicArchive implements ComicDocument {
         return new PageInfo(name, options.outWidth, options.outHeight);
     }
 
-    private static ArrayList<String> collectPages(ZipFile zipFile) throws IOException {
+    record CbzDirectory(ArrayList<String> pages, ZipEntry metadata) { }
+
+    static CbzDirectory scanCbz(ArchiveEntries zipFile, ProgressCallback callback) throws IOException {
+        InputLimits.ArchiveBudget budget = new InputLimits.ArchiveBudget();
         ArrayList<String> names = new ArrayList<>();
+        ZipEntry metadata = null;
+        boolean ordered = true;
         Enumeration<? extends ZipEntry> entries = zipFile.entries();
         while (entries.hasMoreElements()) {
+            if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
             ZipEntry entry = entries.nextElement();
+            budget.include(entry);
+            if (entry.isDirectory()) continue;
+            if (metadata == null && ComicInfoParser.isMetadata(entry)) metadata = entry;
             String name = entry.getName();
-            if (entry.isDirectory() || name.startsWith("__MACOSX/") ||
-                    baseName(name).startsWith("._")) continue;
-            String lower = name.toLowerCase(Locale.ROOT);
-            for (String extension : IMAGE_EXTENSIONS) {
-                if (lower.endsWith(extension)) {
-                    InputLimits.validatePageEntry(entry);
-                    names.add(name);
-                    InputLimits.validatePageCount(names.size());
-                    break;
-                }
+            if (name.startsWith("__MACOSX/") || name.startsWith("._", name.lastIndexOf('/') + 1)) continue;
+            int dot = name.lastIndexOf('.');
+            if (dot < 0 || name.length() - dot > 5) continue;
+            switch (name.substring(dot).toLowerCase(Locale.ROOT)) {
+                case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp" -> { }
+                default -> { continue; }
             }
+            InputLimits.validatePageEntry(entry);
+            InputLimits.validatePageCount(names.size() + 1);
+            if (ordered && !names.isEmpty()) {
+                ordered = NaturalOrder.INSTANCE.compare(names.get(names.size() - 1), name) <= 0;
+            }
+            names.add(name);
         }
-        names.sort(NaturalOrder.INSTANCE);
-        return names;
+        if (callback != null) callback.checkpoint("entries_listed");
+        if (!ordered) names.sort(NaturalOrder.INSTANCE);
+        if (callback != null) callback.checkpoint("pages_sorted");
+        return new CbzDirectory(names, metadata);
     }
 
     private static boolean cachedIndexMatches(List<PageInfo> cached, List<String> names) {
@@ -440,12 +479,43 @@ public final class ComicArchive implements ComicDocument {
         if (callback != null) callback.update(message);
     }
 
-    private static String baseName(String value) {
-        int slash = value.lastIndexOf('/');
-        return slash < 0 ? value : value.substring(slash + 1);
+    /** Only a failed capability probe can switch paths. Never retry a rejected ZIP. */
+    private static DescriptorZip.Reader positionedReader(ParcelFileDescriptor descriptor, long size,
+            String changedMessage) throws IOException {
+        java.io.FileDescriptor fd = descriptor.getFileDescriptor();
+        if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
+        StructStat initial;
+        try {
+            initial = Os.fstat(fd);
+            if (initial.st_size != size) throw new IOException(changedMessage);
+            if (Os.pread(fd, new byte[1], 0, 1, size - 1) != 1) return null;
+        } catch (ErrnoException unavailable) {
+            return null;
+        }
+        return new DescriptorZip.Reader() {
+            @Override public int read(long position, byte[] bytes, int offset, int count) throws IOException {
+                try {
+                    return Os.pread(fd, bytes, offset, count, position);
+                } catch (ErrnoException error) {
+                    throw new IOException(error);
+                }
+            }
+
+            @Override public void verifyUnchanged() throws IOException {
+                try {
+                    StructStat current = Os.fstat(fd);
+                    if (current.st_size != size || current.st_mtime != initial.st_mtime ||
+                            (Build.VERSION.SDK_INT >= 27 && !current.st_mtim.equals(initial.st_mtim))) {
+                        throw new IOException(changedMessage);
+                    }
+                } catch (ErrnoException error) {
+                    throw new IOException(error);
+                }
+            }
+        };
     }
 
-    private static void closeQuietly(ZipFile zipFile, ParcelFileDescriptor descriptor) {
+    private static void closeQuietly(ArchiveEntries zipFile, ParcelFileDescriptor descriptor) {
         try {
             if (zipFile != null) zipFile.close();
         } catch (IOException ignored) {

@@ -26,6 +26,7 @@ import android.content.Context;
 public final class LibraryImportCoordinator implements AutoCloseable {
     private static final long MAX_MANUAL_FINGERPRINT_BYTES = 128L * 1024L * 1024L;
     public interface Listener {
+        default void onItemImported() { onLibraryChanged(); }
         void onLibraryChanged();
         void onImportFinished(int count);
     }
@@ -228,7 +229,9 @@ public final class LibraryImportCoordinator implements AutoCloseable {
                 }
             }
             mainHandler.post(() -> {
-                if (!destroyed) notifyChanged();
+                if (destroyed || listener == null) return;
+                if (backfill == null) listener.onItemImported();
+                else listener.onLibraryChanged();
             });
             return true;
         } catch (IOException | RuntimeException error) {

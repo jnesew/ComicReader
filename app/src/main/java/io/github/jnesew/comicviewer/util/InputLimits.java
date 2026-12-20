@@ -20,6 +20,8 @@ public final class InputLimits {
     public static final long MAX_PAGE_BYTES = 256L * 1024L * 1024L;
     public static final int MAX_XML_BYTES = 4 * 1024 * 1024;
     public static final int MAX_ARCHIVE_ENTRIES = 50_000;
+    public static final int MAX_CBZ_DIRECTORY_BYTES = 32 * 1024 * 1024;
+    public static final int MAX_CBZ_NAME_BYTES = 16 * 1024 * 1024;
     public static final int MAX_PAGES = 20_000;
     public static final int MAX_IMAGE_DIMENSION = 262_144;
     public static final long MAX_IMAGE_PIXELS = 256L * 1024L * 1024L;
@@ -67,17 +69,23 @@ public final class InputLimits {
     }
 
     public static void validateArchive(ZipFile zipFile) throws LimitExceededException {
-        int count = 0;
-        long declaredTotal = 0L;
+        ArchiveBudget budget = new ArchiveBudget();
         Enumeration<? extends ZipEntry> entries = zipFile.entries();
-        while (entries.hasMoreElements()) {
-            ZipEntry entry = entries.nextElement();
+        while (entries.hasMoreElements()) budget.include(entries.nextElement());
+    }
+
+    /** Include every entry, including directories and files the reader will ignore. */
+    public static final class ArchiveBudget {
+        private int count;
+        private long declaredTotal;
+
+        public void include(ZipEntry entry) throws LimitExceededException {
             validateArchiveEntryCount(++count);
             validateEntryName(entry.getName());
-            if (entry.isDirectory()) continue;
+            if (entry.isDirectory()) return;
             validateCompressionRatio(entry);
             long size = entry.getSize();
-            if (size < 0L) continue;
+            if (size < 0L) return;
             if (declaredTotal > MAX_ARCHIVE_DECLARED_BYTES - size) {
                 throw exceeded(Reason.ARCHIVE_EXPANSION,
                         "The archive declares too much expanded data.");
@@ -270,7 +278,7 @@ public final class InputLimits {
                 MAX_IDENTIFIER_CODE_POINTS && value.indexOf('\0') < 0;
     }
 
-    private static void validateEntryName(String name) throws LimitExceededException {
+    public static void validateEntryName(String name) throws LimitExceededException {
         if (!isIdentifierAcceptable(name)) {
             throw exceeded(Reason.METADATA_TEXT, "An archive entry name is too large.");
         }

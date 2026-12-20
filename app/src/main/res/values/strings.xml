@@ -260,6 +260,7 @@
     <string name="error_no_pages">This archive contains no supported image pages.</string>
     <string name="error_decode_image">Android could not decode image: %1$s</string>
     <string name="error_invalid_archive">The selected file is not a valid CBZ/ZIP archive.</string>
+    <string name="error_archive_changed">The archive changed while reading. Reopen the comic to refresh its pages.</string>
     <string name="error_invalid_epub">The selected file is not a valid EPUB publication.</string>
     <string name="error_epub_unsupported_layout">This EPUB uses reflowable text, layered pages, or another layout this comic reader does not support.</string>
     <string name="error_epub_unsafe_resource">This EPUB relies on scripts, remote content, embedded data, or an unsafe resource path.</string>

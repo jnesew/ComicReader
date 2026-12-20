@@ -11,8 +11,10 @@ public final class SpreadPageLayout {
 
     public void calculate(List<PageInfo> pages) {
         int count = pages.size();
-        anchors = new int[count];
-        ends = new int[count];
+        if (anchors.length != count) {
+            anchors = new int[count];
+            ends = new int[count];
+        }
         int page = 0;
         while (page < count) {
             int end = page;

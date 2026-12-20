@@ -2,6 +2,27 @@
 
 All notable public changes to PComics for Android are recorded here.
 
+## 1.9.0 - 2026-12-20
+
+### Imports and reading
+
+- Read seekable CBZ files directly to reduce opening time and temporary storage
+  use. Keep the temporary copy fallback for providers that only support streaming.
+- Collect page names and ComicInfo metadata in one pass through the CBZ directory.
+- Show the first imported comic immediately, group subsequent library updates
+  into 250 ms windows and refresh again when the import or folder scan finishes.
+- Prioritize the opening page over background indexing and reuse page layouts
+  as the reader learns the remaining page sizes.
+- Check entry sizes and checksums during extraction and stop using a directly
+  opened archive if its reported size or modification time changes.
+
+### Developer tools
+
+- Add [Import Bench](docs/IMPORT_BENCH.md) to compare bulk imports, library
+  refresh schedules and direct versus copied CBZ access.
+- Compare fully rendered pages pixel for pixel before and after a background
+  memory trim, recording differences in earlier previews separately.
+
 ## 1.8.0 - 2026-12-18
 
 ### Reading and navigation

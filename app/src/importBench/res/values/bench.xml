@@ -1,0 +1,25 @@
+<resources>
+    <string name="import_bench_name">PComics Import Bench</string>
+    <string name="bench_intro">Generated CBZ files only. Each case starts with an empty library. Keep this screen open until the run finishes.</string>
+    <string-array name="import_suites">
+        <item>Quick check</item>
+        <item>Comprehensive · includes A/B</item>
+        <item>Library refresh A/B only</item>
+        <item>Policy limits</item>
+        <item>Large folder · 500 comics A/B</item>
+        <item>Opening · tap to readable page</item>
+        <item>CBZ access · direct vs copy</item>
+        <item>4 GiB · direct vs copy</item>
+    </string-array>
+    <string name="bench_limit_warning">This separate test writes about 12 GiB across four passes and needs 8.5 GiB free. Keep the app open. The generated archive is deleted after the run.</string>
+    <string name="bench_limit_space">This test requires 8.5 GiB of free space.</string>
+    <string name="bench_warning">Policy limits is a separate stress test. Allow 300 MiB of free space. All runs stay here until you clear app data.</string>
+    <string name="bench_export_runs">Export all runs as ZIP</string>
+    <string name="bench_saved">%1$s · Saved %2$d\n%3$s</string>
+    <string name="bench_progress">Case %1$d of %2$d · %3$s · %4$s</string>
+    <string name="bench_finished">Completed %1$d · Failed %2$d</string>
+    <string name="bench_cancelled">Cancelled · Completed %1$d · Failed %2$d</string>
+    <string name="bench_failed">Could not complete the operation</string>
+    <string name="bench_writing">Exporting…</string>
+    <string name="bench_written">Export complete</string>
+</resources>

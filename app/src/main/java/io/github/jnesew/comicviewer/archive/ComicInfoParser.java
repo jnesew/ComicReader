@@ -39,7 +39,15 @@ public final class ComicInfoParser {
     public static ComicMetadata parseMetadata(ZipFile zipFile) {
         try {
             InputLimits.validateArchive(zipFile);
-            ZipEntry metadata = findMetadata(zipFile);
+            return parseEntry(new ArchiveEntries.Platform(zipFile), findMetadata(zipFile));
+        } catch (IOException | RuntimeException ignored) {
+            return ComicMetadata.EMPTY;
+        }
+    }
+
+    /** The caller has already checked the complete archive. Bound the XML separately. */
+    static ComicMetadata parseEntry(ArchiveEntries zipFile, ZipEntry metadata) {
+        try {
             if (metadata == null) return ComicMetadata.EMPTY;
             InputLimits.validateMetadataEntry(metadata, MAX_XML_BYTES);
             try (InputStream source = zipFile.getInputStream(metadata)) {
@@ -97,13 +105,16 @@ public final class ComicInfoParser {
         Enumeration<? extends ZipEntry> entries = zipFile.entries();
         while (entries.hasMoreElements()) {
             ZipEntry entry = entries.nextElement();
-            if (entry.isDirectory()) continue;
-            String name = entry.getName().replace('\\', '/');
-            int slash = name.lastIndexOf('/');
-            String filename = slash < 0 ? name : name.substring(slash + 1);
-            if ("comicinfo.xml".equals(filename.toLowerCase(Locale.ROOT))) return entry;
+            if (isMetadata(entry)) return entry;
         }
         return null;
     }
 
+    static boolean isMetadata(ZipEntry entry) {
+        if (entry.isDirectory()) return false;
+        String name = entry.getName();
+        int start = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1;
+        return name.length() - start == "comicinfo.xml".length() &&
+                "comicinfo.xml".equals(name.substring(start).toLowerCase(Locale.ROOT));
+    }
 }

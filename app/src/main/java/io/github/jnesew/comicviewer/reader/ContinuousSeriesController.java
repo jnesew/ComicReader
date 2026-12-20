@@ -45,14 +45,23 @@ final class ContinuousSeriesController {
     }
 
     void beginContinuousSession() {
+        beginContinuousSession(false);
+    }
+
+    void beginContinuousSession(boolean installedByOpen) {
         if (session.document() == null || session.renderer() == null || session.progress() == null ||
                 !session.reader.canvas.isContinuous()) return;
         session.progress().readingMode = ComicCanvasView.CONTINUOUS;
         continuousResources.putIfAbsent(session.document().key(),
                 session.active);
-        refreshContinuousDocuments(session.document().key(), session.reader.canvas.page(), session.reader.canvas.pageRatio());
-        requestContinuousAdjacent(-1, false);
-        requestContinuousAdjacent(1, false);
+        // setDocument already installed the sole active issue when opening a reader.
+        // Mode switches and metadata edits still need to rebuild the document map.
+        List<ReadingProgress> issues = session.database.seriesIssues(session.progress().seriesId);
+        if (installedByOpen) updateContinuousBoundaries(issues);
+        else refreshContinuousDocuments(session.document().key(), session.reader.canvas.page(),
+                session.reader.canvas.pageRatio(), issues);
+        requestContinuousAdjacent(-1, false, issues);
+        requestContinuousAdjacent(1, false, issues);
     }
 
     void leaveContinuousSession(String readingMode, ReaderSession.OpenPosition entry) {
@@ -139,22 +148,23 @@ final class ContinuousSeriesController {
             });
             return true;
         }
-        trimContinuousResources();
-        refreshContinuousDocuments(key, session.reader.canvas.page(), session.reader.canvas.pageRatio());
-        requestContinuousAdjacent(-1, false);
-        requestContinuousAdjacent(1, false);
+        List<ReadingProgress> issues = session.database.seriesIssues(session.progress().seriesId);
+        trimContinuousResources(issues);
+        refreshContinuousDocuments(key, session.reader.canvas.page(), session.reader.canvas.pageRatio(), issues);
+        requestContinuousAdjacent(-1, false, issues);
+        requestContinuousAdjacent(1, false, issues);
         return true;
     }
 
     void refreshContinuousDocuments(
             String anchorKey, int anchorPage, float anchorRatio) {
-        refreshContinuousDocuments(anchorKey, anchorPage, anchorRatio, false);
+        if (!session.reader.canvas.isContinuous() || session.progress() == null) return;
+        refreshContinuousDocuments(anchorKey, anchorPage, anchorRatio,
+                session.database.seriesIssues(session.progress().seriesId));
     }
 
-    void refreshContinuousDocuments(
-            String anchorKey, int anchorPage, float anchorRatio, boolean preserveMotion) {
-        if (!session.reader.canvas.isContinuous() || session.progress() == null) return;
-        List<ReadingProgress> issues = session.database.seriesIssues(session.progress().seriesId);
+    private void refreshContinuousDocuments(String anchorKey, int anchorPage, float anchorRatio,
+            List<ReadingProgress> issues) {
         ArrayList<ComicCanvasView.ContinuousDocument> documents = new ArrayList<>();
         if (issues.isEmpty()) {
             DocumentResources only = continuousResources.get(anchorKey);
@@ -166,11 +176,9 @@ final class ContinuousSeriesController {
             }
         }
         if (!documents.isEmpty()) {
-            if (preserveMotion) {
-                session.reader.canvas.refreshContinuousPageInfo(documents, anchorKey, anchorPage, anchorRatio);
-            } else session.reader.canvas.setContinuousDocuments(documents, anchorKey, anchorPage, anchorRatio);
+            session.reader.canvas.setContinuousDocuments(documents, anchorKey, anchorPage, anchorRatio);
         }
-        updateContinuousBoundaries();
+        updateContinuousBoundaries(issues);
     }
 
     static ComicCanvasView.ContinuousDocument asContinuousDocument(
@@ -180,9 +188,7 @@ final class ContinuousSeriesController {
                 resource.renderer, resource.document.pages());
     }
 
-    void trimContinuousResources() {
-        if (session.progress() == null || session.progress().seriesId <= 0L) return;
-        List<ReadingProgress> issues = session.database.seriesIssues(session.progress().seriesId);
+    private void trimContinuousResources(List<ReadingProgress> issues) {
         int active = indexOfIssue(issues, session.progress().uri);
         if (active < 0) return;
         Set<String> keep = new java.util.HashSet<>();
@@ -202,9 +208,14 @@ final class ContinuousSeriesController {
     void requestContinuousAdjacent(int direction, boolean retry) {
         if (!session.reader.canvas.isContinuous() || session.progress() == null || session.progress().seriesId <= 0L ||
                 session.destroyed) return;
-        List<ReadingProgress> issues = session.database.seriesIssues(session.progress().seriesId);
+        requestContinuousAdjacent(direction, retry, session.database.seriesIssues(session.progress().seriesId));
+    }
+
+    private void requestContinuousAdjacent(int direction, boolean retry, List<ReadingProgress> issues) {
+        if (session.destroyed || session.progress() == null || session.progress().seriesId <= 0L ||
+                !session.reader.canvas.isContinuous()) return;
         if (issues.size() <= 1) {
-            updateContinuousBoundaries();
+            updateContinuousBoundaries(issues);
             return;
         }
         ReadingProgress edge = loadedEdge(issues, direction);
@@ -212,7 +223,7 @@ final class ContinuousSeriesController {
                 ? SeriesNavigator.nextIssue(issues, edge.uri)
                 : SeriesNavigator.previousIssue(issues, edge.uri);
         if (adjacent == null) {
-            updateContinuousBoundaries();
+            updateContinuousBoundaries(issues);
             return;
         }
         int activeIndex = indexOfIssue(issues, session.progress().uri);
@@ -227,12 +238,12 @@ final class ContinuousSeriesController {
         }
         if (retry) continuousErrors.remove(adjacent.uri);
         if (continuousErrors.containsKey(adjacent.uri)) {
-            updateContinuousBoundaries();
+            updateContinuousBoundaries(issues);
             return;
         }
 
         PendingRequests.Request request = pending.begin(adjacent.uri);
-        updateContinuousBoundaries();
+        updateContinuousBoundaries(issues);
         int generation = session.openGeneration;
         String uriKey = adjacent.uri;
         long seriesId = session.progress().seriesId;
@@ -372,7 +383,10 @@ final class ContinuousSeriesController {
 
     void updateContinuousBoundaries() {
         if (!session.reader.canvas.isContinuous() || session.progress() == null) return;
-        List<ReadingProgress> issues = session.database.seriesIssues(session.progress().seriesId);
+        updateContinuousBoundaries(session.database.seriesIssues(session.progress().seriesId));
+    }
+
+    private void updateContinuousBoundaries(List<ReadingProgress> issues) {
         updateContinuousBoundary(issues, -1);
         updateContinuousBoundary(issues, 1);
     }

@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.pdf.PdfDocument;
 import android.net.Uri;
+import android.os.ConditionVariable;
 import android.os.SystemClock;
 
 import io.github.jnesew.comicviewer.document.ComicDocument;
@@ -46,10 +47,13 @@ public final class FormatRenderingTests {
                     ? new boolean[]{false, true} : new boolean[]{false}) {
                 for (String level : new String[]{BufferingPolicy.STANDARD, BufferingPolicy.HIGH}) {
                     AtomicLong now = new AtomicLong(1_000L);
+                    RenderMetrics metrics = new RenderMetrics();
                     RenderCoordinator shared = new RenderCoordinator(512L * 1024L * 1024L,
-                            level, () -> true, now::get);
+                            level, () -> true, now::get, RenderTuning.READER, metrics);
                     try (ComicDocument document = open(instrumentation, file);
                          Fixture f = new Fixture(instrumentation, document, shared, hardware)) {
+                        metrics.start(SystemClock.elapsedRealtimeNanos());
+                        f.main(() -> f.view.setRenderExperiment(RenderTuning.READER, metrics));
                         for (String mode : new String[]{ComicCanvasView.SINGLE, ComicCanvasView.CONTINUOUS}) {
                             int inset = ComicCanvasView.CONTINUOUS.equals(mode) ? Ui.dp(f.context, 8) : 0;
                             for (int page : new int[]{0, 5}) {
@@ -63,12 +67,7 @@ public final class FormatRenderingTests {
                                     String position = (hardware ? "gpu/" : "software/") + level + "/" + mode +
                                             "/page=" + page + "/ratio=" + ratio;
                                     f.main(() -> f.view.showPage(page, ratio));
-                                    f.await(() -> f.stripHasNoGaps(inset),
-                                            "Strip did not render before backgrounding: " + position);
-                                    int[] before = new int[800 * 600];
-                                    int[] after = new int[before.length];
-                                    f.output.getPixels(before, 0, 800, 0, 0, 800, 600);
-                                    float anchor = f.view.pageRatio();
+                                    StripFrame before = f.captureStrip(shared, inset, position + " before");
                                     f.main(() -> {
                                         shared.setForeground(false);
                                         f.renderer.cancelPrefetch();
@@ -77,13 +76,16 @@ public final class FormatRenderingTests {
                                         shared.setForeground(true);
                                     });
                                     ReaderGeometryTests.check(!shared.enabled(), "Resume bypassed pressure cooldown");
-                                    f.await(() -> {
-                                        f.output.getPixels(after, 0, 800, 0, 0, 800, 600);
-                                        return java.util.Arrays.equals(before, after);
-                                    }, "Background trim changed strip pixels or left missing tiles: " + position);
-                                    f.main(() -> ReaderGeometryTests.check(
-                                            f.view.page() == page && f.view.pageRatio() == anchor,
-                                            "Background recovery moved the reading anchor: " + position));
+                                    StripFrame after = f.captureStrip(shared, inset, position + " after");
+                                    String report = position + " before " + before.summary + " after " + after.summary;
+                                    android.util.Log.i("StripTrim", report + " firstCoveredDiff=" +
+                                            pixelDiff(before.first, after.first));
+                                    ReaderGeometryTests.check(before.page == page && after.page == page &&
+                                            before.ratio == after.ratio, "Background recovery moved the anchor " + report);
+                                    if (!java.util.Arrays.equals(before.pixels, after.pixels)) {
+                                        throw new AssertionError("Exact pixels changed " +
+                                                pixelDiff(before.pixels, after.pixels) + " " + report);
+                                    }
                                     now.addAndGet(30_000L);
                                     if (BufferingPolicy.HIGH.equals(level)) {
                                         ReaderGeometryTests.check(shared.enabled(),
@@ -103,6 +105,21 @@ public final class FormatRenderingTests {
             }
         } catch (IOException error) { throw new AssertionError(error); }
         finally { file.delete(); }
+    }
+
+    private record StripFrame(int[] first, int[] pixels, int page, float ratio, String summary) { }
+
+    private static String pixelDiff(int[] expected, int[] actual) {
+        if (java.util.Arrays.equals(expected, actual)) return "0";
+        int count = 0, left = 800, right = -1, top = 600, bottom = -1;
+        for (int i = 0; i < expected.length; i++) {
+            if (expected[i] == actual[i]) continue;
+            count++;
+            int x = i % 800, y = i / 800;
+            left = Math.min(left, x); right = Math.max(right, x);
+            top = Math.min(top, y); bottom = y;
+        }
+        return count + "px bounds=(" + left + "," + top + ")-(" + right + "," + bottom + ")";
     }
 
     /** The top portion of limit.png has identical high-contrast rows across both tile axes. */
@@ -174,6 +191,73 @@ public final class FormatRenderingTests {
                 }
             } catch (Exception error) { throw new AssertionError(error); }
         }
+    }
+
+    public static void compareArchiveAccess(Instrumentation instrumentation) {
+        Context context = instrumentation.getTargetContext();
+        File file = new File(context.getCacheDir(), "provider-access.cbz");
+        try {
+            archive(instrumentation, file, false);
+            class Access implements ComicDocument.ProgressCallback {
+                final boolean copy;
+                String path;
+                long bytes;
+                Access(boolean copy) { this.copy = copy; }
+                @Override public void update(String message) { }
+                @Override public boolean copyArchiveForComparison() { return copy; }
+                @Override public void archiveAccess(String path, long bytes) {
+                    this.path = path;
+                    this.bytes = bytes;
+                }
+                ComicDocument open() throws IOException {
+                    return ComicDocumentFactory.open(context, Uri.fromFile(file),
+                            new DocumentInfo(file.getName(), file.length(), 0, ""),
+                            IMAGES.length - 1, List.of(), -1, -1, this);
+                }
+            }
+            Access direct = new Access(false);
+            Access copy = new Access(true);
+            try (ComicDocument a = direct.open(); ComicDocument b = copy.open()) {
+                ReaderGeometryTests.check("direct".equals(direct.path) && direct.bytes == 0 &&
+                        "copy".equals(copy.path) && copy.bytes == file.length(), "Wrong CBZ access path");
+                ReaderGeometryTests.check(a.count() == b.count() && a.count() == IMAGES.length &&
+                        a.seriesMetadata().name.equals(b.seriesMetadata().name), "Archive metadata differs");
+                for (int i = a.count() - 1; i >= 0; i--) {
+                    try (InputStream left = a.openPage(i); InputStream right = b.openPage(i)) {
+                        ReaderGeometryTests.check(java.util.Arrays.equals(
+                                InputLimits.readAll(left, (int) InputLimits.MAX_PAGE_BYTES, InputLimits.Reason.PAGE_BYTES),
+                                InputLimits.readAll(right, (int) InputLimits.MAX_PAGE_BYTES, InputLimits.Reason.PAGE_BYTES)),
+                                "Direct and copied page differ");
+                    }
+                }
+                long modified = file.lastModified();
+                ReaderGeometryTests.check(file.setLastModified(modified - 10_000), "Could not change fixture time");
+                expectChangedArchive(a);
+                ReaderGeometryTests.check(file.setLastModified(modified), "Could not restore fixture time");
+                expectChangedArchive(a);
+                try (InputStream snapshot = b.openPage(0)) {
+                    ReaderGeometryTests.check(snapshot.read() >= 0, "Private copy unexpectedly changed");
+                }
+            }
+            try (ComicDocument changed = direct.open()) {
+                long modified = file.lastModified();
+                try (FileOutputStream append = new FileOutputStream(file, true)) { append.write(0); }
+                ReaderGeometryTests.check(file.setLastModified(modified), "Could not preserve fixture time");
+                expectChangedArchive(changed);
+            }
+            archive(instrumentation, file, true);
+            try (ComicDocument disguised = direct.open()) {
+                ReaderGeometryTests.check(!"direct".equals(direct.path) && disguised.count() == IMAGES.length,
+                        "EPUB with CBZ suffix bypassed the EPUB parser");
+            }
+        } catch (IOException error) { throw new AssertionError(error); }
+        finally { file.delete(); }
+    }
+
+    private static void expectChangedArchive(ComicDocument document) {
+        try (InputStream ignored = document.openPage(0)) {
+            throw new AssertionError("Reused the old ZIP directory after the source changed");
+        } catch (IOException expected) { }
     }
 
     public static void mixedRasterPages(Instrumentation instrumentation) {
@@ -401,6 +485,7 @@ public final class FormatRenderingTests {
         final ComicCanvasView view;
         final TileRenderer renderer;
         final HardwareFrame hardwareFrame;
+        final ConditionVariable redraw = new ConditionVariable();
         final AtomicReference<String> error = new AtomicReference<>();
         final Bitmap output = Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888);
         Fixture(Instrumentation instrumentation, ComicDocument document) {
@@ -412,7 +497,7 @@ public final class FormatRenderingTests {
             AtomicReference<ComicCanvasView> created = new AtomicReference<>();
             main(() -> created.set(new ComicCanvasView(context)));
             view = created.get();
-            renderer = new TileRenderer(context, document, () -> { }, error::set, shared, 24 * 1024);
+            renderer = new TileRenderer(context, document, redraw::open, error::set, shared, 24 * 1024);
             hardwareFrame = hardware ? new HardwareFrame() : null;
             main(() -> { view.layout(0, 0, 800, 600); view.setDocument(renderer, document.pages(), new ReadingProgress()); });
         }
@@ -421,6 +506,51 @@ public final class FormatRenderingTests {
             if (hardwareFrame != null) hardwareFrame.draw(view::draw, output);
             else view.draw(new Canvas(output));
         }
+        // The three colour probes also pass on a coarse or partially refined frame.
+        // Measure that earlier capture point, but only compare fresh exact draws across trims.
+        StripFrame captureStrip(RenderCoordinator shared, int inset, String position) {
+            RenderMetrics metrics = shared.metrics();
+            long start = SystemClock.elapsedRealtime();
+            long deadline = start + 15_000;
+            long firstDraw = metrics.draws();
+            long failures = metrics.snapshot(SystemClock.elapsedRealtimeNanos()).get("render_failures").longValue();
+            int[] first = null;
+            String covered = "none";
+            do {
+                redraw.close();
+                main(this::draw);
+                boolean exact = metrics.hasExactFrameAfter(firstDraw) && metrics.missingFraction() == 0;
+                if (error.get() != null) break;
+                if ((first == null || exact) && metrics.draws() > firstDraw && stripHasNoGaps(inset)) {
+                    long elapsed = SystemClock.elapsedRealtime() - start;
+                    boolean pending = shared.hasVisibleWork();
+                    int[] pixels = new int[800 * 600];
+                    output.getPixels(pixels, 0, 800, 0, 0, 800, 600);
+                    if (first == null) {
+                        first = pixels;
+                        // Bound first coverage and the additional full-resolution decode separately.
+                        deadline = start + elapsed + 15_000;
+                        covered = elapsed + "ms missing=" + metrics.missingFraction() +
+                                " uncovered=" + metrics.uncoveredFraction() + " pending=" + pending;
+                    }
+                    if (exact) {
+                        long errors = metrics.snapshot(SystemClock.elapsedRealtimeNanos())
+                                .get("render_failures").longValue() - failures;
+                        String summary = "covered=" + covered + " exact=" + elapsed + "ms failures=" + errors +
+                                " anchor=" + view.page() + "/" + view.pageRatio() +
+                                " refinement=" + pixelDiff(first, pixels);
+                        return new StripFrame(first, pixels, view.page(), view.pageRatio(), summary);
+                    }
+                }
+                // Avoid competing with the decoder by continually reading back unchanged GPU frames.
+                redraw.block(250);
+            } while (SystemClock.elapsedRealtime() < deadline);
+            throw new AssertionError("Strip failed to settle " + position + " covered=" + covered +
+                    " missing=" + metrics.missingFraction() + " uncovered=" + metrics.uncoveredFraction() +
+                    " pending=" + shared.hasVisibleWork() + " anchor=" + view.page() + "/" + view.pageRatio() +
+                    " error=" + error.get() + " " + metrics.snapshot(SystemClock.elapsedRealtimeNanos()));
+        }
+
         void await(java.util.function.BooleanSupplier ready, String message) {
             long until = SystemClock.elapsedRealtime() + 15000;
             do {

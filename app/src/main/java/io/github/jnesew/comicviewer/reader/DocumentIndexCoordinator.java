@@ -28,7 +28,12 @@ final class DocumentIndexCoordinator {
     }
 
     void startBackgroundIndex(DocumentResources resource, int generation) {
-        start(resource, generation, true);
+        // Let the first traversal submit visible tile requests before indexing competes
+        // for the source. Never wait for a successful decode to start the index.
+        android.view.Choreographer.getInstance().postFrameCallback(frameTime ->
+                session.mainHandler.post(() -> {
+                    if (current(resource, generation)) start(resource, generation, true);
+                }));
     }
 
     void startContinuousBackgroundIndex(DocumentResources resource, int generation) {
@@ -53,7 +58,12 @@ final class DocumentIndexCoordinator {
                     @Override public boolean isCancelled() {
                         return Thread.currentThread().isInterrupted() || !current(resource, generation);
                     }
+                    private long nextProgressWrite;
+
                     @Override public void onProgress(int indexedPages, int pageCount) {
+                        long now = android.os.SystemClock.uptimeMillis();
+                        if (now < nextProgressWrite && indexedPages < pageCount) return;
+                        nextProgressWrite = now + 250L;
                         synchronized (resource) {
                             if (isCancelled()) return;
                             session.database.updateArchiveState(document.key(), pageCount, indexedPages,
@@ -86,17 +96,17 @@ final class DocumentIndexCoordinator {
 
     private void queueRefresh(DocumentResources resource, int generation) {
         if (!refreshPending.add(resource)) return;
-        session.mainHandler.post(() -> {
+        // A trailing refresh also publishes the final dimensions of a partial index.
+        session.mainHandler.postDelayed(() -> {
             refreshPending.remove(resource);
             refresh(resource, generation);
-        });
+        }, 32L);
     }
 
     private void refresh(DocumentResources resource, int generation) {
         if (!current(resource, generation) || !session.readerActive) return;
         if (session.reader.canvas.isContinuous()) {
-            session.continuous.refreshContinuousDocuments(session.document().key(),
-                    session.reader.canvas.page(), session.reader.canvas.pageRatio(), true);
+            session.reader.canvas.refreshContinuousPageInfo(resource.renderer);
         } else if (session.active == resource) {
             session.reader.canvas.onPageInfoChanged();
         }

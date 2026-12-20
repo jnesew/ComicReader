@@ -1,0 +1,1 @@
+Large CBZ comics open faster and use less temporary storage when PComics can read them directly. The reader prioritizes the page you’re opening. During bulk imports and folder scans, the first comic appears immediately and the rest arrive in batches. PComics stops reading a CBZ if it detects that the file has changed.

@@ -64,7 +64,8 @@ key and a higher code preserves the test library, settings and document grants.
 
 For manual comparisons, use optimized builds with the same comic, zoom,
 buffering level, reading direction and warm-up. For scripted comparisons
-with synthetic comics, use [Render Bench](RENDER_BENCH.md).
+with synthetic comics, use [Render Bench](RENDER_BENCH.md) for reading and
+[Import Bench](IMPORT_BENCH.md) for first imports and library refreshes.
 
 ## Verification
 

@@ -20,6 +20,10 @@ import java.util.List;
 public interface ComicDocument extends Closeable {
     interface ProgressCallback {
         void update(String message);
+        default void checkpoint(String phase) { }
+        /** Import Bench compares both paths on the same seekable source. */
+        default boolean copyArchiveForComparison() { return false; }
+        default void archiveAccess(String path, long copiedBytes) { }
     }
 
     interface IndexCallback {

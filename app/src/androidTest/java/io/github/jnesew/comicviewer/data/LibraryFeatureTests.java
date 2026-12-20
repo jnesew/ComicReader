@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.widget.SeekBar;
 import io.github.jnesew.comicviewer.R;
 import io.github.jnesew.comicviewer.library.FolderScanCoordinator;
+import io.github.jnesew.comicviewer.library.ImportRefresh;
 import io.github.jnesew.comicviewer.library.LibraryImportCoordinator;
 import io.github.jnesew.comicviewer.library.LibraryQueryController;
 import io.github.jnesew.comicviewer.model.LibraryFolder;
@@ -58,6 +59,38 @@ final class LibraryFeatureTests {
     private void options(String... enabled) {
         Bundle options = new Bundle(); for (String key : enabled) options.putBoolean(key, true);
         fixture("options", options);
+    }
+
+    static void importRefreshWindows(Instrumentation instrumentation) {
+        var main = new android.os.Handler(android.os.Looper.getMainLooper());
+        var displayed = new java.util.concurrent.CopyOnWriteArrayList<Integer>();
+        AtomicInteger imported = new AtomicInteger();
+        ImportRefresh updates = new ImportRefresh(main, () -> displayed.add(imported.get()));
+        Runnable add = () -> {
+            imported.incrementAndGet();
+            updates.itemImported();
+        };
+        AtomicBoolean settled = new AtomicBoolean();
+        try {
+            instrumentation.runOnMainSync(() -> {
+                for (int i = 0; i < 10; i++) add.run();
+            });
+            await(() -> displayed.size() >= 2, "Sustained import never refreshed");
+            equal(List.of(1, 10), displayed);
+            instrumentation.runOnMainSync(() -> {
+                add.run();
+                add.run();
+                updates.refreshNow();
+                add.run();
+                add.run();
+                updates.close();
+                main.postDelayed(() -> settled.set(true), 300);
+            });
+            await(settled::get, "Import refresh window did not finish");
+            equal(List.of(1, 10, 12, 13), displayed);
+        } finally {
+            instrumentation.runOnMainSync(updates::close);
+        }
     }
 
     void imageFolderAvailability(Uri imageTree) {

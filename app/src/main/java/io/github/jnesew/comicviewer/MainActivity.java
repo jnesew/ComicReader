@@ -40,6 +40,7 @@ import io.github.jnesew.comicviewer.model.LibraryFolder;
 import io.github.jnesew.comicviewer.ui.HomeView;
 import io.github.jnesew.comicviewer.library.LibraryQueryController;
 import io.github.jnesew.comicviewer.library.LibraryImportCoordinator;
+import io.github.jnesew.comicviewer.library.ImportRefresh;
 import io.github.jnesew.comicviewer.library.FolderScanCoordinator;
 import io.github.jnesew.comicviewer.ui.dialog.ComicEditorDialog;
 import io.github.jnesew.comicviewer.ui.dialog.AppearanceDialog;
@@ -69,6 +70,7 @@ public final class MainActivity extends Activity implements
     private FrameLayout root;
     private LibraryDatabase database;
     private LibraryImportCoordinator imports;
+    private ImportRefresh importRefresh;
     private FolderScanCoordinator scans;
     private ReaderPreferences preferences;
     private HomeView home;
@@ -100,10 +102,13 @@ public final class MainActivity extends Activity implements
         database = new LibraryDatabase(this);
         migrateLegacyReadingDirection();
 
+        importRefresh = new ImportRefresh(mainHandler, () -> {
+            home.refresh();
+            updateLibraryFolderUi(folderDetail, folderIncomplete);
+        });
         imports = new LibraryImportCoordinator(this, database, new LibraryImportCoordinator.Listener() {
-            @Override public void onLibraryChanged() {
-                home.refresh(); updateLibraryFolderUi(folderDetail, folderIncomplete);
-            }
+            @Override public void onItemImported() { importRefresh.itemImported(); }
+            @Override public void onLibraryChanged() { importRefresh.refreshNow(); }
             @Override public void onImportFinished(int count) {
                 Toast.makeText(MainActivity.this, count > 0 ? getResources().getQuantityString(
                         R.plurals.comics_added, count, count) : getString(R.string.comics_add_failed),
@@ -113,9 +118,7 @@ public final class MainActivity extends Activity implements
         });
         scans = new FolderScanCoordinator(this, database, preferences, imports,
                 () -> session != null && session.isBusy(), new FolderScanCoordinator.Listener() {
-                    @Override public void onLibraryChanged() {
-                        home.refresh(); updateLibraryFolderUi(folderDetail, folderIncomplete);
-                    }
+                    @Override public void onLibraryChanged() { importRefresh.refreshNow(); }
                     @Override public void onScanStatus(String detail, boolean scanning, boolean incomplete) {
                         updateLibraryFolderUi(detail, incomplete);
                     }
@@ -304,6 +307,7 @@ public final class MainActivity extends Activity implements
             platformBackCallback = null;
         }
         session.close();
+        importRefresh.close();
         mainHandler.removeCallbacksAndMessages(null);
         imports.close();
         scans.close();

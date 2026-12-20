@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:label="@string/import_bench_name" tools:replace="android:label">
+        <activity android:name="io.github.jnesew.comicviewer.MainActivity" tools:node="remove" />
+        <provider android:name=".importbench.FixtureProvider"
+            android:authorities="${applicationId}.fixtures" android:exported="false" />
+        <activity android:name=".importbench.ImportBenchActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboard|keyboardHidden|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

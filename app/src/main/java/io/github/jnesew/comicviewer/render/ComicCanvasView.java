@@ -76,7 +76,10 @@ public final class ComicCanvasView extends View {
     private final Paint separatorLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private TileRenderer renderer;
+    private PageInfo configuredSinglePage;
+    private boolean firstDocumentDraw;
     private List<PageInfo> pages = Collections.emptyList();
+    private List<PageInfo> continuousSnapshot = Collections.emptyList();
     private List<ContinuousDocument> continuousDocuments = Collections.emptyList();
     private ContinuousPageMap pageMap = new ContinuousPageMap(Collections.emptyList());
     private float[] continuousExtraBefore = new float[0];
@@ -185,6 +188,7 @@ public final class ComicCanvasView extends View {
         travelDirection = 1;
         lastCoverageScroll = Double.NaN;
         this.renderer = renderer;
+        firstDocumentDraw = true;
         this.pages = pages;
         this.page = clamp(progress.page, 0, Math.max(0, pages.size() - 1));
         this.pageRatio = clamp(progress.scrollRatio, 0f, 1f);
@@ -196,8 +200,10 @@ public final class ComicCanvasView extends View {
         } else {
             clearContinuousDocuments();
         }
-        spreadLayout.calculate(pages);
-        if (spread) this.page = spreadLayout.anchorFor(this.page);
+        if (spread) {
+            spreadLayout.calculate(pages);
+            this.page = spreadLayout.anchorFor(this.page);
+        }
         zoomGestureGate.setLocked(progress.zoomGesturesLocked);
         if (continuous) {
             continuousZoom = clamp(progress.zoom, 0.6f, 5f);
@@ -225,6 +231,7 @@ public final class ComicCanvasView extends View {
         updatePrefetchOwners(Collections.emptySet());
         updateVisibleOwners(Collections.emptySet());
         renderer = null;
+        configuredSinglePage = null;
         pages = Collections.emptyList();
         clearContinuousDocuments();
         spreadLayout.calculate(pages);
@@ -234,14 +241,18 @@ public final class ComicCanvasView extends View {
 
     /** Relayout around the current reading anchor after background page dimensions arrive. */
     public void onPageInfoChanged() {
-        if (pages.isEmpty() || getWidth() <= 0 || getHeight() <= 0) return;
+        if (pages.isEmpty()) return;
+        // The index publishes immutable PageInfo instances. Other pages cannot change a
+        // single page's crop or scale, and recentering it would also disturb manual panning.
+        if (!continuous && !spread && pages.get(page) == configuredSinglePage) return;
         int anchorPage = page;
         float anchorRatio = pageRatio;
-        spreadLayout.calculate(pages);
         if (spread) {
+            spreadLayout.calculate(pages);
             anchorPage = spreadLayout.anchorFor(anchorPage);
             page = anchorPage;
         }
+        if (getWidth() <= 0 || getHeight() <= 0) return;
         if (continuous) relayoutContinuousAround(anchorPage, anchorRatio);
         else configurePaged(anchorRatio);
         invalidate();
@@ -390,20 +401,35 @@ public final class ComicCanvasView extends View {
             String anchorKey,
             int anchorPage,
             float anchorRatio) {
-        setContinuousDocuments(documents, anchorKey, anchorPage, anchorRatio, false);
-    }
-
-    public void refreshContinuousPageInfo(List<ContinuousDocument> documents, String anchorKey,
-            int anchorPage, float anchorRatio) {
-        setContinuousDocuments(documents, anchorKey, anchorPage, anchorRatio, true);
-    }
-
-    private void setContinuousDocuments(List<ContinuousDocument> documents, String anchorKey,
-            int anchorPage, float anchorRatio, boolean preserveMotion) {
         if (!continuous || documents == null || documents.isEmpty()) return;
-        double oldScroll = documentScroll;
-        if (!preserveMotion) scroller.forceFinished(true);
+        scroller.forceFinished(true);
         installContinuousDocuments(documents);
+        restoreContinuousAnchor(anchorKey, anchorPage, anchorRatio, false);
+    }
+
+    /** Indexing replaces immutable dimensions, never the installed issue order or page counts. */
+    public void refreshContinuousPageInfo(TileRenderer owner) {
+        if (!continuous) return;
+        for (int issue = 0; issue < continuousDocuments.size(); issue++) {
+            ContinuousDocument document = continuousDocuments.get(issue);
+            if (document.renderer != owner) continue;
+            int start = pageMap.start(issue);
+            boolean resized = false;
+            for (int local = 0; local < document.pages.size(); local++) {
+                PageInfo latest = document.pages.get(local);
+                PageInfo previous = continuousSnapshot.get(start + local);
+                if (latest == previous) continue;
+                continuousSnapshot.set(start + local, latest);
+                resized |= previous.width != latest.width || previous.height != latest.height;
+            }
+            if (resized) restoreContinuousAnchor(continuousDocumentKey(), page(), pageRatio, true);
+            return;
+        }
+    }
+
+    private void restoreContinuousAnchor(String anchorKey, int anchorPage, float anchorRatio,
+            boolean preserveMotion) {
+        double oldScroll = documentScroll;
         ContinuousPageMap.Position restored = pageMap.restore(
                 new ContinuousPageMap.Anchor(anchorKey, anchorPage, anchorRatio), page);
         page = restored.page();
@@ -499,7 +525,11 @@ public final class ComicCanvasView extends View {
         spread = SPREAD.equals(normalized);
         secondHalf = false;
         splitCrop = null;
-        if (spread) anchorPage = spreadLayout.anchorFor(anchorPage);
+        if (spread) {
+            spreadLayout.calculate(pages);
+            anchorPage = spreadLayout.anchorFor(anchorPage);
+            page = anchorPage;
+        }
         scroller.forceFinished(true);
         if (continuous) {
             continuousZoom = 1f;
@@ -626,6 +656,12 @@ public final class ComicCanvasView extends View {
         if (continuous) drawContinuous(canvas);
         else drawPaged(canvas);
         if (renderMetrics != null) renderMetrics.endFrame();
+        // Keep one traversal queued while the first visible tiles decode. Later draws
+        // are driven by tile completion, independently of background index updates.
+        if (firstDocumentDraw) {
+            firstDocumentDraw = false;
+            postInvalidateOnAnimation();
+        }
     }
 
     private void drawPaged(Canvas canvas) {
@@ -997,6 +1033,7 @@ public final class ComicCanvasView extends View {
     }
 
     private void configurePaged(float restoreRatio) {
+        configuredSinglePage = !spread && !pages.isEmpty() ? pages.get(page) : null;
         splitCrop = null;
         if (!pages.isEmpty() && usesWidePageSplit()) {
             PageInfo info = pages.get(page);
@@ -1184,12 +1221,14 @@ public final class ComicCanvasView extends View {
         for (int issue = 1; issue < pageMap.issueCount(); issue++) {
             continuousExtraBefore[pageMap.start(issue)] = issueSeparatorHeight;
         }
+        continuousSnapshot = flattened;
         pages = Collections.unmodifiableList(flattened);
         topApproachSent = false;
         bottomApproachSent = false;
     }
 
     private void clearContinuousDocuments() {
+        continuousSnapshot = Collections.emptyList();
         continuousDocuments = Collections.emptyList();
         pageMap = new ContinuousPageMap(Collections.emptyList());
         continuousExtraBefore = new float[0];

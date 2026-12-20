@@ -21,6 +21,8 @@ import io.github.jnesew.comicviewer.render.ComicCanvasView;
 import io.github.jnesew.comicviewer.render.PagePreviewLoader;
 import io.github.jnesew.comicviewer.render.TileRenderer;
 import io.github.jnesew.comicviewer.render.RenderCoordinator;
+import io.github.jnesew.comicviewer.render.RenderMetrics;
+import io.github.jnesew.comicviewer.render.RenderTuning;
 import io.github.jnesew.comicviewer.library.LibraryImportCoordinator;
 import io.github.jnesew.comicviewer.ui.ReaderScreen;
 import io.github.jnesew.comicviewer.util.Ui;
@@ -42,6 +44,10 @@ public final class ReaderSession implements AutoCloseable {
         void onLibraryChanged();
         void onKeepScreenOnChanged();
         void onOpening(String message);
+        /** Optional diagnostics on the opening worker or UI thread. */
+        default void onOpeningStep(String phase) { }
+        default boolean copyArchiveForComparison() { return false; }
+        default void onArchiveAccess(String path, long copiedBytes) { }
         void onOpeningMessage(String message);
         void onLoadingFinished();
         void onError(String title, String message);
@@ -74,11 +80,16 @@ public final class ReaderSession implements AutoCloseable {
 
     public ReaderSession(Context context, LibraryDatabase database, ReaderPreferences preferences,
             LibraryImportCoordinator imports, Host host) {
+        this(context, database, preferences, imports, host, null);
+    }
+
+    public ReaderSession(Context context, LibraryDatabase database, ReaderPreferences preferences,
+            LibraryImportCoordinator imports, Host host, RenderMetrics metrics) {
         this.context = context;
         this.database = database;
         this.preferences = preferences;
         this.renderCoordinator = new RenderCoordinator(
-                context, Runtime.getRuntime().maxMemory(), preferences.bufferingLevel());
+                context, Runtime.getRuntime().maxMemory(), preferences.bufferingLevel(), RenderTuning.READER, metrics);
         this.imports = imports;
         this.host = host;
     }
@@ -224,8 +235,10 @@ public final class ReaderSession implements AutoCloseable {
                         !android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(document.mimeType);
                 boolean contentChanged = LibraryDatabase.mustRefreshImportedContent(
                         saved, document.size, document.modified, sample, full, verifyPreviousContent);
+                host.onOpeningStep("index_start");
                 List<PageInfo> cachedPages = saved.indexComplete && !contentChanged
                         ? database.pageIndex(saved.uri) : Collections.emptyList();
+                host.onOpeningStep("index_loaded");
                 int openingPage = switch (openPosition) {
                     case BEGINNING -> 0;
                     case END -> Integer.MAX_VALUE;
@@ -234,11 +247,22 @@ public final class ReaderSession implements AutoCloseable {
                 if (!isOpeningCurrent(generation, request)) return;
                 ComicDocument opened = ComicDocumentFactory.open(
                         context, uri, document, openingPage, cachedPages,
-                        saved.documentSize, saved.documentModified, message ->
-                        mainHandler.post(() -> {
-                            if (isOpeningCurrent(generation, request)) host.onOpeningMessage(message);
-                        }));
+                        saved.documentSize, saved.documentModified, new ComicDocument.ProgressCallback() {
+                            @Override public void update(String message) {
+                                mainHandler.post(() -> {
+                                    if (isOpeningCurrent(generation, request)) host.onOpeningMessage(message);
+                                });
+                            }
+                            @Override public boolean copyArchiveForComparison() {
+                                return host.copyArchiveForComparison();
+                            }
+                            @Override public void archiveAccess(String path, long copiedBytes) {
+                                host.onArchiveAccess(path, copiedBytes);
+                            }
+                            @Override public void checkpoint(String phase) { host.onOpeningStep(phase); }
+                        });
                 pendingDocument = opened;
+                host.onOpeningStep("document_ready");
                 if (!isOpeningCurrent(generation, request)) return;
                 ReadingProgress activated = publishOpenedComic(opened, document, manualImport,
                         sample, full, verifyPreviousContent, generation, request);
@@ -250,6 +274,7 @@ public final class ReaderSession implements AutoCloseable {
                         opened.close();
                         return;
                     }
+                    host.onOpeningStep("activation_start");
                     activateArchive(opened, activated, openPosition);
                     host.onLoadingFinished();
                     indexing.startBackgroundIndex(active, generation);
@@ -386,7 +411,7 @@ public final class ReaderSession implements AutoCloseable {
         reader.showChrome();
         host.onKeepScreenOnChanged();
         saves.saveNow();
-        if (reader.canvas.isContinuous()) continuous.beginContinuousSession();
+        if (reader.canvas.isContinuous()) continuous.beginContinuousSession(true);
     }
 
     void replacePagePreview(ComicDocument document) {

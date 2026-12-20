@@ -74,6 +74,8 @@ public final class DatabaseTestRunner extends Instrumentation {
         test("zoomButtonsStartAtFitPageScale", () -> ReaderGeometryTests.zoomFromFitPage(this));
         test("actualSizeSurvivesRelayout", () -> ReaderGeometryTests.actualSizeRestoresConsistently(this));
         test("continuousZoomPreservesFocus", () -> ReaderGeometryTests.continuousZoomKeepsFocus(this));
+        test("compareArchiveAccess", () -> FormatRenderingTests.compareArchiveAccess(this));
+        test("importRefreshWindows", () -> LibraryFeatureTests.importRefreshWindows(this));
         test("mixedRasterFormatsKeepEdgesAndBottomVisible", () -> FormatRenderingTests.mixedRasterPages(this));
         test("fractionalStripFrames", () -> FormatRenderingTests.fractionalStripFrames(this));
         test("longStripsRecoverAfterBackgroundTrim", () -> FormatRenderingTests.longStripsRecoverAfterBackgroundTrim(this));
@@ -112,6 +114,8 @@ public final class DatabaseTestRunner extends Instrumentation {
         test("tallStripPreview", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.tallStripPreview(this));
         test("previewTrimDisposesInflightOutput", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.previewTrimRejectsInFlightOutput(this));
         test("indexContinuesPastUnreadablePage", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.indexContinuesPastBadPage(this));
+        test("spreadUsesCurrentDimensions", () -> ReaderGeometryTests.switchingIntoSpreadUsesCurrentDimensions(this));
+        test("adjacentDimensionsKeepAnchor", () -> ReaderGeometryTests.adjacentDimensionsKeepAnchor(this));
         test("indexRefreshPreservesContinuousMotion", () -> ReaderGeometryTests.indexingPreservesContinuousMotion(this));
         test("coalescedCoverReachesReboundView", () -> io.github.jnesew.comicviewer.ui.CoverRecoveryTests.coalescedDecodeReachesCurrentView(this));
         test("prefetchPlanTracksCropAndDimensions", () -> io.github.jnesew.comicviewer.render.RenderingRecoveryTests.planReuseTracksClipAndDimensions(this));

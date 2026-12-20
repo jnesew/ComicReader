@@ -140,6 +140,22 @@ Replace generated TODO text, review the release date, and commit. Localized list
 changelogs must contain 1–500 characters. Existing notes are not overwritten.
 Normal preparation never bumps the version automatically.
 
+### Writing release notes
+
+Lead with the most useful change and keep each bullet to one topic. Use these
+lengths as guidelines, with room for upgrade steps, compatibility or security notices.
+
+| Where | What to include | Typical length |
+| --- | --- | --- |
+| GitHub release notes | Changes readers will notice. Leave walkthroughs to the user guide. | 60–120 words |
+| Repository changelog | Notable user and technical changes, including developer tools. | 100–180 words |
+| Store listings | Highlights in English and Finnish. | 250–500 characters per language |
+
+Skip section headings for short updates. Include performance figures only
+when representative, repeatable measurements support them.
+
+### Source and release history
+
 Push the intended source to the configured release branch (upstream uses `main`)
 and create/push its exact `v<versionName>` tag. Public preparation requires a clean
 checkout at that local and remote tag, with the commit reachable from the freshly

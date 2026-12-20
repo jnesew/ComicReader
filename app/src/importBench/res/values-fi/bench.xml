@@ -1,0 +1,25 @@
+<resources>
+    <string name="import_bench_name">PComics Import Bench</string>
+    <string name="bench_intro">Vain luotuja CBZ-tiedostoja. Jokainen testi alkaa tyhjällä kirjastolla. Pidä tämä näkymä auki testin loppuun asti.</string>
+    <string-array name="import_suites">
+        <item>Pikatesti</item>
+        <item>Kattava testi ja A/B-vertailu</item>
+        <item>Vain kirjaston päivityksen A/B-vertailu</item>
+        <item>Turvarajat</item>
+        <item>Suuri kansio · 500 sarjakuvaa A/B</item>
+        <item>Avaaminen · napautuksesta lukemiseen</item>
+        <item>CBZ · suora luku ja kopiointi</item>
+        <item>4 GiB · suora luku ja kopiointi</item>
+    </string-array>
+    <string name="bench_limit_warning">Tämä erillinen testi kirjoittaa neljällä kierroksella noin 12 GiB ja vaatii 8,5 GiB vapaata tilaa. Pidä sovellus auki. Luotu arkisto poistetaan testin jälkeen.</string>
+    <string name="bench_limit_space">Testi vaatii 8,5 GiB vapaata tilaa.</string>
+    <string name="bench_warning">Turvarajojen erillinen kuormitustesti vaatii 300 MiB vapaata tilaa. Tulokset säilyvät, kunnes tyhjennät sovelluksen tiedot.</string>
+    <string name="bench_export_runs">Vie kaikki tulokset ZIP-tiedostona</string>
+    <string name="bench_saved">%1$s · %2$d tallennettu\n%3$s</string>
+    <string name="bench_progress">Testi %1$d/%2$d · %3$s · %4$s</string>
+    <string name="bench_finished">%1$d suoritettu · %2$d epäonnistui</string>
+    <string name="bench_cancelled">Peruutettu · %1$d suoritettu · %2$d epäonnistui</string>
+    <string name="bench_failed">Toiminto epäonnistui</string>
+    <string name="bench_writing">Viedään…</string>
+    <string name="bench_written">Vienti valmis</string>
+</resources>

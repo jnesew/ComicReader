@@ -1,0 +1,1 @@
+Suuret CBZ-sarjakuvat avautuvat nopeammin ja tarvitsevat vähemmän tilapäistä tallennustilaa, kun PComics voi lukea tiedostot suoraan. Lukija lataa ensin avaamasi sivun. Erätuonnin ja kansioiden tarkistuksen aikana kirjasto näyttää ensimmäisen uuden sarjakuvan heti ja loput erissä. PComics keskeyttää CBZ-tiedoston lukemisen, jos se havaitsee tiedoston muuttuneen.

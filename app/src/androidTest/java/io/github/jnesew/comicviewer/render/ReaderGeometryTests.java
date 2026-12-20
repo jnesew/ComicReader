@@ -149,6 +149,55 @@ public final class ReaderGeometryTests {
         } finally { if (fixture.get() != null) onMain(instrumentation, fixture.get()::close); }
     }
 
+    public static void switchingIntoSpreadUsesCurrentDimensions(Instrumentation instrumentation) {
+        onMain(instrumentation, () -> {
+            List<PageInfo> pages = new ArrayList<>();
+            for (int i = 0; i < 6; i++) pages.add(new PageInfo("page-" + i, 1000, 1800));
+            try (Fixture f = new Fixture(instrumentation, pages)) {
+                f.view.showPage(2, 0f);
+                f.view.setReadingMode(ComicCanvasView.SPREAD);
+                check(f.view.page() == 1 && f.view.pageEnd() == 2, "Portrait pair was not restored");
+                f.view.setReadingMode(ComicCanvasView.SINGLE);
+                pages.set(1, new PageInfo("page-1", 1800, 1000));
+                f.view.onPageInfoChanged();
+                f.view.showPage(2, 0f);
+                f.view.setReadingMode(ComicCanvasView.SPREAD);
+                check(f.view.page() == 2 && f.view.pageEnd() == 3, "Stale spread survived a layout switch");
+                pages.set(3, new PageInfo("page-3", 1800, 1000));
+                f.view.onPageInfoChanged();
+                check(f.view.page() == 2 && f.view.pageEnd() == 2, "Live spread ignored new dimensions");
+            }
+        });
+    }
+
+    public static void adjacentDimensionsKeepAnchor(Instrumentation instrumentation) {
+        onMain(instrumentation, () -> {
+            List<PageInfo> previous = new ArrayList<>(List.of(new PageInfo("before", 800, 1200)));
+            List<PageInfo> active = List.of(new PageInfo("here", 800, 2000), new PageInfo("next", 800, 1000));
+            try (Fixture old = new Fixture(instrumentation, previous);
+                    Fixture current = new Fixture(instrumentation, previous);
+                    Fixture f = new Fixture(instrumentation, active)) {
+                ReadingProgress progress = new ReadingProgress();
+                progress.uri = "test:active";
+                progress.readingMode = ComicCanvasView.CONTINUOUS;
+                f.view.setDocument(f.renderer, active, progress);
+                f.view.setContinuousDocuments(List.of(
+                        new ComicCanvasView.ContinuousDocument("test:before", "Before", current.renderer, previous),
+                        new ComicCanvasView.ContinuousDocument(progress.uri, "Here", f.renderer, active)),
+                        progress.uri, 0, .35f);
+                double before = f.view.continuousScrollPosition();
+                previous.set(0, new PageInfo("before", 800, 3600));
+                f.view.refreshContinuousPageInfo(old.renderer);
+                check(f.view.continuousScrollPosition() == before, "Stale renderer moved the viewport");
+                f.view.refreshContinuousPageInfo(current.renderer);
+                check(f.view.continuousScrollPosition() > before, "Adjacent dimensions were ignored");
+                check(progress.uri.equals(f.view.continuousDocumentKey()) && f.view.page() == 0,
+                        "Updated previous issue changed document or page");
+                near(.35f, f.view.pageRatio(), .00001f, "Updated previous issue moved reading anchor");
+            }
+        });
+    }
+
     public static void indexingPreservesContinuousMotion(Instrumentation instrumentation) {
         onMain(instrumentation, () -> {
             List<PageInfo> pages = new ArrayList<>();
@@ -162,8 +211,7 @@ public final class ReaderGeometryTests {
                 check(f.view.isMotionRunning(), "Fixture did not start continuous motion");
                 int page = f.view.page(); float ratio = f.view.pageRatio();
                 pages.set(0, new PageInfo("page-0", 1000, 4000));
-                f.view.refreshContinuousPageInfo(List.of(new ComicCanvasView.ContinuousDocument(
-                        progress.uri, "Geometry", f.renderer, pages)), progress.uri, page, ratio);
+                f.view.refreshContinuousPageInfo(f.renderer);
                 check(f.view.isMotionRunning(), "Index refresh cancelled the user fling");
                 check(f.view.page() == page, "Index refresh changed the anchor page");
                 near(ratio, f.view.pageRatio(), .00001f, "Index refresh moved the reading anchor");

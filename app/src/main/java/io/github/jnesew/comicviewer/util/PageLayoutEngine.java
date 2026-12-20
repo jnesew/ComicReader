@@ -22,8 +22,10 @@ public final class PageLayoutEngine {
             float[] extraBefore,
             float footer) {
         int count = pages.size();
-        tops = new double[count];
-        heights = new double[count];
+        if (tops.length != count) {
+            tops = new double[count];
+            heights = new double[count];
+        }
         double cursor = gap;
         double targetWidth = (double) Math.max(1f, contentWidth) * Math.max(0.1f, zoom);
         for (int i = 0; i < count; i++) {

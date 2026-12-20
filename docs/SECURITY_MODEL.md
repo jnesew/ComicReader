@@ -15,6 +15,9 @@ size declarations. Declarations remain useful early-rejection signals.
 | Expanded image page or extracted cover | 256 MiB |
 | ZIP entries or listed folder children | 50,000 |
 | Comic/EPUB/PDF/folder pages | 20,000 |
+| Central directory in a directly read CBZ, including extra fields and comments | 32 MiB |
+| Aggregate encoded entry names in a directly read CBZ | 16 MiB |
+| Compressed bytes above declared output for a directly read entry | 1 MiB plus 1/16 of declared output |
 | Declared aggregate ZIP expansion | 16 GiB |
 | Declared compression ratio (entries at least 1 MiB) | 1,000:1 |
 | XML metadata document | 4 MiB (ComicInfo.xml remains 1 MiB) |
@@ -32,6 +35,23 @@ Image dimensions are checked before preview/full-bitmap allocation, and PDF/CBZ 
 before page-sized arrays are allocated. Explicit image-folder imports apply the same page, child-count,
 stream, and image limits, and cap known child-image sizes in aggregate at 4 GiB. Incomplete provider
 listings are rejected before the saved page manifest is reconciled.
+
+Seekable CBZ files use positioned reads on the provider's read-only descriptor.
+The reader checks the central directory size before reading it and validates
+local entry ranges on access. It supports single-disk stored and DEFLATE data,
+including ZIP64 offsets. It bounds compressed input independently of expanded
+output because empty DEFLATE blocks can consume input without producing bytes.
+Each range permits up to 64 short reads returning fewer than 128 bytes.
+Requests satisfied in full do not count. An individual provider call can still block.
+
+The reader checks descriptor size and modification time after directory parsing,
+around entry reads and before completing the page index. A detected change
+invalidates the open archive. These checks cannot detect every edit if a provider
+reports unchanged metadata. Full entry reads verify lengths and CRC before a
+page extraction can replace an existing cache file. Image bounds probes may
+stop early. Invalid directory structures, duplicate names and encrypted entries
+fail closed. Non-seekable sources retain the bounded temporary file fallback.
+EPUB parsing continues to use the platform ZIP reader.
 
 Visible and optional tiles, sampled backing images, and admitted tile output share one reader
 session pixel allowance of half the Java heap class, bounded to 48–192 MiB. The allowance
